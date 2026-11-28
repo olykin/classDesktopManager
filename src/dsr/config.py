@@ -135,7 +135,8 @@ DEFAULTS = {
     "classisland_auto": False,      # 上课时是否直接归档（不弹提醒）
     "force_archive": False,         # 强制归档：去掉「稍后处理」和关闭键
     "update_notify": True,          # 有新版本时提醒（关闭后永不检查更新）
-    "oobe_done": False,             # 首次启动引导是否已完成
+    "oobe_done": False,
+    "show_character": True,          # 主界面左侧是否显示人物立绘             # 首次启动引导是否已完成
     "desktop_shortcut": True,       # OOBE 里选择的桌面快捷方式
     "update_source": "github",      # 更新源：github / gitproxy
     "auto_clean_days": 0,           # 自动删除已归档文件的保留天数（0=不删除）
@@ -169,6 +170,11 @@ def load():
                     data = json.load(f)
             except Exception:
                 data = {}
+        # 老版本（v2.0.0 之前）的配置里没有 oobe_done；
+        # 这种情况属于「升级」而不是「第一次装」，不应再弹首次引导。
+        if data and "oobe_done" not in data:
+            data = dict(data)
+            data["oobe_done"] = True
         cfg = _merge_defaults(data)
         if not cfg.get("subjects"):
             cfg["subjects"] = build_default_subjects(cfg.get("desktop_path") or None)

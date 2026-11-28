@@ -345,6 +345,12 @@ class SettingsWindow:
                 w.bind("<Button-1>", lambda e, c=cid: self._pick_char(c))
             self._char_cells.append((cid, name, cell, chk))
         self._pick_char(self.cfg.get("character") or "teacher_f")
+
+        card = self._card(body, "主界面显示")
+        self.v_show_char = self._var("show_character")
+        CheckRow(card, "在主界面显示人物立绘", self.v_show_char,
+                 "关掉后左侧只保留文字信息，能省一点内存").pack(
+            fill="x", padx=px(18), pady=(0, px(14)))
         AnimButton(body, "预览气泡效果", self._preview, kind="soft",
                    width=px(140), height=42).pack(anchor="w", pady=(px(2), 0))
 
@@ -682,6 +688,8 @@ class SettingsWindow:
         self.v_lesson.set(False)
         self.v_lesson_auto.set(False)
         self.v_update.set(True)
+        if hasattr(self, "v_show_char"):
+            self.v_show_char.set(True)
         self.v_source.set("github")
         self.v_clean.set("0")
         self._refresh_ci_label()

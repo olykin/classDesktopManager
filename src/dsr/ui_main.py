@@ -239,26 +239,34 @@ class MainWindow:
             y += px(66)
 
         # 人物
+        if self.app.cfg.get("show_character", True):
+            self._ensure_art()
+        c.create_text(px(30), HEIGHT - px(26), text="v%s · GPL-3.0" %
+                      paths.APP_VERSION, anchor="w", fill="#8FA6CC",
+                      font=_font(8))
+
+    def _ensure_art(self):
+        """按需加载侧栏立绘：关掉开关时连图片都不读，省内存。"""
+        if getattr(self, "_art_item", None):
+            return
         try:
             from PIL import Image, ImageTk
             cid = self.app.cfg.get("character") or "teacher_f"
             files = paths.character_files(cid) or []
             path = files[0] if files else ""
-            if path and os.path.isfile(path):
-                im = Image.open(path).convert("RGBA")
-                th = px(232)
-                ratio = th / float(im.height)
-                im = im.resize((max(1, int(im.width * ratio)), th),
-                               Image.LANCZOS)
-                photo = ImageTk.PhotoImage(im)
-                self._photos.append(photo)
-                c.create_image(SIDEBAR / 2.0, HEIGHT + px(2), anchor="s",
-                               image=photo)
+            if not (path and os.path.isfile(path)):
+                return
+            im = Image.open(path).convert("RGBA")
+            th = px(232)
+            ratio = th / float(im.height)
+            im = im.resize((max(1, int(im.width * ratio)), th),
+                           Image.LANCZOS)
+            photo = ImageTk.PhotoImage(im)
+            self._photos.append(photo)
+            self._art_item = self.side.create_image(
+                SIDEBAR / 2.0, HEIGHT + px(2), anchor="s", image=photo)
         except Exception:
             pass
-        c.create_text(px(30), HEIGHT - px(26), text="v%s · GPL-3.0" %
-                      paths.APP_VERSION, anchor="w", fill="#8FA6CC",
-                      font=_font(8))
 
     # ------------------------------------------------------------ 刷新
     def refresh(self):
@@ -268,6 +276,12 @@ class MainWindow:
         cfg = app.cfg
         paused = bool(cfg.get("paused"))
         self.lbl_date.configure(text=time.strftime("%Y 年 %m 月 %d 日  %H:%M"))
+        show_art = bool(cfg.get("show_character", True))
+        if show_art:
+            self._ensure_art()
+        if getattr(self, "_art_item", None):
+            self.side.itemconfigure(
+                self._art_item, state="normal" if show_art else "hidden")
         mode = cfg.get("detect_mode", "smart")
         names = config.subject_names(cfg)
         hist = config.load_history()

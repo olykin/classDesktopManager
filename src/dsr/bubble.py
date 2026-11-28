@@ -13,7 +13,7 @@ import time
 
 from PIL import Image, ImageChops
 
-from . import bubbledraw, winapi
+from . import bubbledraw, paths, winapi
 
 user32 = winapi.user32
 gdi32 = winapi.gdi32
@@ -179,7 +179,7 @@ class BubbleWindow:
         ensure_class()
         hinst = winapi.kernel32.GetModuleHandleW(None)
         self.hwnd = user32.CreateWindowExW(
-            STYLE_EX, _CLASS, "科目文件夹提醒", winapi.WS_POPUP,
+            STYLE_EX, _CLASS, paths.APP_NAME, winapi.WS_POPUP,
             0, 0, self.width, self.height, None, None, hinst, None)
         if not self.hwnd:
             raise OSError("创建气泡窗口失败")
