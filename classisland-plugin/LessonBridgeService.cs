@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Shared.Enums;
@@ -39,6 +40,7 @@ public sealed class LessonBridgeService : IHostedService, IDisposable
         _lessons.OnBreakingTime += OnLessonChanged;
         _lessons.OnAfterSchool += OnLessonChanged;
         _lessons.CurrentTimeStateChanged += OnLessonChanged;
+        PluginSettingsStore.Changed += OnSettingsChanged;
 
         WriteSnapshot("start");
         _heartbeat = new Timer(_ => WriteSnapshot("heartbeat"), null,
@@ -53,6 +55,7 @@ public sealed class LessonBridgeService : IHostedService, IDisposable
         _lessons.OnBreakingTime -= OnLessonChanged;
         _lessons.OnAfterSchool -= OnLessonChanged;
         _lessons.CurrentTimeStateChanged -= OnLessonChanged;
+        PluginSettingsStore.Changed -= OnSettingsChanged;
 
         _heartbeat?.Dispose();
         _heartbeat = null;
@@ -66,6 +69,8 @@ public sealed class LessonBridgeService : IHostedService, IDisposable
     }
 
     private void OnLessonChanged(object? sender, EventArgs e) => WriteSnapshot("event");
+
+    private void OnSettingsChanged(object? sender, PluginSettingsData e) => WriteSnapshot("settings");
 
     private void WriteSnapshot(string trigger)
     {
@@ -90,10 +95,17 @@ public sealed class LessonBridgeService : IHostedService, IDisposable
                 lessonConfirmed = _lessons.IsLessonConfirmed,
                 classPlanEnabled = _lessons.IsClassPlanEnabled,
                 classPlanLoaded = _lessons.IsClassPlanLoaded,
+                // 插件设置页维护的两项配置：不归档的科目 + 自动一键归档时间（空字符串=关闭）。
+                excludedSubjects = PluginSettingsStore.SnapshotExcludedSubjects(),
+                autoArchiveTime = PluginSettingsStore.SnapshotAutoArchiveTime(),
             };
 
             var json = JsonSerializer.Serialize(payload,
-                new JsonSerializerOptions { WriteIndented = true });
+                new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                });
 
             lock (_writeLock)
             {

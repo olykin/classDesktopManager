@@ -63,6 +63,21 @@ def current(max_age=DEFAULT_MAX_AGE):
     }
 
 
+def plugin_settings(max_age=DEFAULT_MAX_AGE):
+    """插件设置页里保存的两项：不启用的课程 + 自动归档时间。"""
+    data = read_raw(max_age)
+    if not data:
+        return {"excluded": [], "auto_time": ""}
+    raw = data.get("excludedSubjects") or []
+    excluded = []
+    if isinstance(raw, list):
+        excluded = [str(x).strip() for x in raw if str(x).strip()]
+    return {
+        "excluded": excluded,
+        "auto_time": str(data.get("autoArchiveTime") or "").strip(),
+    }
+
+
 def describe(max_age=DEFAULT_MAX_AGE):
     """给设置界面用的一行状态说明。"""
     data = read_raw(max_age)

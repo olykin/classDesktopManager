@@ -721,3 +721,54 @@ def acquire_single_instance(name=None):
         return False
     _mutex_handle = h
     return True
+
+
+# ------------------------------------------------------------------ 回收站
+class SHFILEOPSTRUCTW(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("wFunc", wintypes.UINT),
+        ("pFrom", wintypes.LPCWSTR),
+        ("pTo", wintypes.LPCWSTR),
+        ("fFlags", wintypes.WORD),
+        ("fAnyOperationsAborted", wintypes.BOOL),
+        ("hNameMappings", ctypes.c_void_p),
+        ("lpszProgressTitle", wintypes.LPCWSTR),
+    ]
+
+
+FO_DELETE = 3
+FOF_SILENT = 0x0004
+FOF_NOCONFIRMATION = 0x0010
+FOF_ALLOWUNDO = 0x0040
+FOF_NOERRORUI = 0x0400
+
+
+def recycle(paths):
+    """把文件/文件夹放进回收站（可还原）。返回 (成功数, 失败数)。"""
+    ok = fail = 0
+    for p in paths:
+        try:
+            if not os.path.exists(p):
+                continue
+        except OSError:
+            fail += 1
+            continue
+        buf = ctypes.create_unicode_buffer(p + "\0", len(p) + 2)
+        op = SHFILEOPSTRUCTW()
+        op.hwnd = None
+        op.wFunc = FO_DELETE
+        op.pFrom = ctypes.cast(buf, wintypes.LPCWSTR)
+        op.pTo = None
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        try:
+            shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
+            shell32.SHFileOperationW.restype = ctypes.c_int
+            rc = shell32.SHFileOperationW(ctypes.byref(op))
+        except Exception:
+            rc = -1
+        if rc == 0 and not op.fAnyOperationsAborted:
+            ok += 1
+        else:
+            fail += 1
+    return ok, fail

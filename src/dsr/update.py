@@ -23,6 +23,10 @@ LATEST_PAGE = "https://github.com/%s/releases/latest" % REPO
 RELEASE_PAGE = "https://github.com/%s/releases" % REPO
 EXE_NAME = "classDesktopManager.exe"
 
+# 更新源：github 直连；gitproxy 走公共加速镜像（国内网络更稳）
+UPDATE_SOURCES = [("github", "GitHub 直连"), ("gitproxy", "GitHub 镜像（gh-proxy）")]
+SOURCE_MIRROR = {"gitproxy": "https://gh-proxy.com/"}
+
 _UA = "classDesktopManager-updater/1.0"
 _TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
@@ -42,8 +46,18 @@ def is_newer(latest, current):
     return bool(a and b and a > b)
 
 
-def _get_json(url, timeout=10):
-    req = urllib.request.Request(url, headers={
+def _route(url, source="github"):
+    """按更新源改写 URL。未知源按直连处理。"""
+    prefix = SOURCE_MIRROR.get(str(source or "github").lower())
+    if prefix and url.startswith(("https://github.com/",
+                                  "https://api.github.com/",
+                                  "https://objects.githubusercontent.com/")):
+        return prefix + url
+    return url
+
+
+def _get_json(url, timeout=10, source="github"):
+    req = urllib.request.Request(_route(url, source), headers={
         "User-Agent": _UA,
         "Accept": "application/vnd.github+json",
     })
@@ -51,10 +65,11 @@ def _get_json(url, timeout=10):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _fetch_latest_web(timeout=10):
+def _fetch_latest_web(timeout=10, source="github"):
     """API 被限流时的兜底：从 releases/latest 的重定向地址读出 tag。"""
     try:
-        req = urllib.request.Request(LATEST_PAGE, headers={"User-Agent": _UA})
+        req = urllib.request.Request(_route(LATEST_PAGE, source),
+                                     headers={"User-Agent": _UA})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             final = resp.geturl()
     except Exception:
@@ -75,14 +90,15 @@ def _fetch_latest_web(timeout=10):
     }
 
 
-def fetch_latest(timeout=10):
+def fetch_latest(timeout=10, source="github"):
     """返回最新的正式版信息 dict；没有可用版本时返回 None。"""
     try:
-        data = _get_json(API_RELEASES + "?per_page=30", timeout=timeout)
+        data = _get_json(API_RELEASES + "?per_page=30", timeout=timeout,
+                         source=source)
     except Exception:
-        return _fetch_latest_web(timeout)
+        return _fetch_latest_web(timeout, source=source)
     if not isinstance(data, list):
-        return _fetch_latest_web(timeout)
+        return _fetch_latest_web(timeout, source=source)
     best = None
     for rel in data:
         if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
@@ -114,10 +130,11 @@ def fetch_latest(timeout=10):
     return best
 
 
-def fetch_recent_releases(count=3, timeout=10):
+def fetch_recent_releases(count=3, timeout=10, source="github"):
     """返回最近的正式版公告列表（按版本号倒序）。失败时返回 []。"""
     try:
-        data = _get_json(API_RELEASES + "?per_page=20", timeout=timeout)
+        data = _get_json(API_RELEASES + "?per_page=20", timeout=timeout,
+                         source=source)
     except Exception:
         return []
     if not isinstance(data, list):
@@ -141,11 +158,12 @@ def fetch_recent_releases(count=3, timeout=10):
     return out[:max(1, int(count))]
 
 
-def download(url, dest, timeout=120):
+def download(url, dest, timeout=120, source="github"):
     """下载到 dest（先写 .part），成功后改名。返回 (ok, 错误信息)。"""
     tmp = dest + ".part"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": _UA})
+        req = urllib.request.Request(_route(url, source),
+                                     headers={"User-Agent": _UA})
         with urllib.request.urlopen(req, timeout=timeout) as resp, \
                 open(tmp, "wb") as f:
             while True:

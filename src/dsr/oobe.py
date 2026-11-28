@@ -755,7 +755,8 @@ class OobeWindow:
     def _load_notes(self):
         def work():
             try:
-                rels = update.fetch_recent_releases(3)
+                rels = update.fetch_recent_releases(
+                    3, source=self.cfg.get("update_source", "github"))
             except Exception:
                 rels = []
             try:
@@ -959,7 +960,12 @@ class OobeWindow:
                                    sx + r, sy + r + dy)
         except Exception:
             pass
-        self.win.after(40, self._bob)
+        # 窗口不可见时放慢心跳，避免在后台白烧 CPU
+        try:
+            visible = self.win.winfo_viewable()
+        except Exception:
+            visible = False
+        self.win.after(66 if visible else 500, self._bob)
 
 
 # ---------------------------------------------------------------- 快捷方式

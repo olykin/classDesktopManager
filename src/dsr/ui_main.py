@@ -1,57 +1,59 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 classDesktopManager contributors
 
-"""主界面。"""
+"""主界面：左侧信息栏 + 右侧「桌面整理台」。
+
+交互全部走 uikits 里的轻量组件；窗口打开时只渲染一次，刷新时仅更新文字，
+空闲状态下没有任何动画定时器。
+"""
 from __future__ import annotations
 
 import os
+import time
 import tkinter as tk
 from tkinter import messagebox
 
-from . import config, paths
-from .uishared import (ACCENT, ACCENT_D, BG, BORDER, CARD, DANGER, MUTED, OK,
-                       SOFT, TEXT, WARN, center, font as _font, px, short_path)
+from . import config, lesson, paths, update, winapi
+from .uikits import (BG, BRAND, BRAND_D, CHIP, DANGER, INK, LINE, OK, SOFT,
+                     SUB, SURFACE, VIOLET, WARN, AnimButton, ScrollArea,
+                     round_rect)
+from .uishared import center as _center, font as _font, px, short_path
 
-WIDTH = px(560)
-HEIGHT = px(680)
+WIDTH = px(880)
+HEIGHT = px(650)
+SIDEBAR = px(300)
 
-
-class FlatButton(tk.Button):
-    def __init__(self, master, text, command, kind="ghost", width=None, **kw):
-        colors = {
-            "primary": (ACCENT, "#FFFFFF", ACCENT_D),
-            "ghost": ("#FFFFFF", TEXT, "#E8EEF6"),
-            "warn": (WARN, "#FFFFFF", "#96601A"),
-            "danger": ("#FFFFFF", DANGER, "#FBEAEA"),
-        }[kind]
-        bg, fg, active = colors
-        super().__init__(
-            master, text=text, command=command, bg=bg, fg=fg,
-            activebackground=active, activeforeground=fg,
-            relief="flat", bd=0, highlightthickness=1,
-            highlightbackground=BORDER if kind == "ghost" else bg,
-            highlightcolor=BORDER if kind == "ghost" else bg,
-            font=_font(10, kind == "primary"), cursor="hand2",
-            padx=px(14), pady=px(8), **kw)
-        if width:
-            self.configure(width=width)
+MODE_TEXT = {
+    "smart": "智能识别",
+    "usb": "仅 U 盘",
+    "all": "所有新文件",
+    "off": "已关闭",
+}
 
 
-class Card(tk.Frame):
-    def __init__(self, master, title=None, **kw):
-        super().__init__(master, bg=CARD, highlightthickness=1,
-                         highlightbackground=BORDER, **kw)
-        self.body = self
-        if title:
-            tk.Label(self, text=title, bg=CARD, fg=MUTED,
-                     font=_font(9, True)).pack(anchor="w", padx=px(14),
-                                               pady=(px(10), px(2)))
+def _ago(ts):
+    try:
+        d = max(0.0, time.time() - float(ts))
+    except (TypeError, ValueError):
+        return ""
+    if d < 60:
+        return "刚刚"
+    if d < 3600:
+        return "%d 分钟前" % int(d // 60)
+    if d < 86400:
+        return "%d 小时前" % int(d // 3600)
+    if d < 86400 * 7:
+        return "%d 天前" % int(d // 86400)
+    return time.strftime("%m-%d", time.localtime(float(ts)))
 
 
 class MainWindow:
     def __init__(self, app):
         self.app = app
+        self._photos = []
+        self._chips = []
+        self._sig = ""
         self.win = tk.Toplevel(app.root)
         self.win.title(paths.APP_NAME)
         self.win.configure(bg=BG)
@@ -62,10 +64,9 @@ class MainWindow:
         except Exception:
             pass
         self._build()
-        center(self.win, WIDTH, HEIGHT)
-        self.refresh()
+        _center(self.win, WIDTH, HEIGHT, bias=4)
 
-    # ------------------------------------------------------------ 构建
+    # ------------------------------------------------------------ 生命周期
     def alive(self):
         try:
             return bool(self.win.winfo_exists())
@@ -86,91 +87,178 @@ class MainWindow:
         except Exception:
             pass
 
+    def on_close(self):
+        if self.app.cfg.get("close_to_tray", True):
+            self.hide()
+        else:
+            self.app.shutdown()
+
+    # ------------------------------------------------------------ 构建
     def _build(self):
-        # ---- 顶部横幅
-        head = tk.Frame(self.win, bg=ACCENT, height=px(84))
-        head.pack(fill="x")
-        head.pack_propagate(False)
-        tk.Label(head, text="classDesktopManager", bg=ACCENT, fg="#FFFFFF",
-                 font=_font(16, True)).pack(anchor="w", padx=px(18),
-                                            pady=(px(14), 0))
-        self.lbl_status = tk.Label(head, text="", bg=ACCENT, fg="#D6E4F5",
-                                   font=_font(9), anchor="w")
-        self.lbl_status.pack(anchor="w", padx=px(18), pady=(px(2), 0))
+        self.side = tk.Canvas(self.win, width=SIDEBAR, height=HEIGHT,
+                              bg="#E8EFF9", highlightthickness=0, bd=0,
+                              takefocus=0)
+        self.side.place(x=0, y=0)
+        self._paint_side()
 
-        # ---- 底栏先占位，内容再高也不会把按钮挤出去
-        foot = tk.Frame(self.win, bg=BG)
-        foot.pack(side="bottom", fill="x", padx=px(14), pady=(0, px(12)))
-        tk.Label(foot, text="v%s · 单击托盘图标可打开本窗口或退出"
-                 % paths.APP_VERSION, bg=BG, fg=MUTED,
-                 font=_font(8)).pack(side="left")
-        FlatButton(foot, "退出软件", self.app.shutdown,
-                   "danger").pack(side="right")
-        FlatButton(foot, "关于", self._about).pack(side="right", padx=(0, px(8)))
+        body = tk.Frame(self.win, bg=BG)
+        body.place(x=SIDEBAR, y=0, width=WIDTH - SIDEBAR, height=HEIGHT)
 
-        wrap = tk.Frame(self.win, bg=BG)
-        wrap.pack(fill="both", expand=True, padx=px(14), pady=px(12))
+        pad = px(34)
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x", padx=pad, pady=(px(26), px(2)))
+        tk.Label(head, text="桌面整理台", bg=BG, fg=INK,
+                 font=_font(20, True)).pack(side="left")
+        self.lbl_date = tk.Label(head, text="", bg=BG, fg=SUB, font=_font(9))
+        self.lbl_date.pack(side="right", pady=(px(8), 0))
+        link = tk.Label(head, text="打开桌面", bg=BG, fg=BRAND_D,
+                        font=_font(9, True), cursor="hand2")
+        link.pack(side="right", padx=(0, px(14)), pady=(px(8), 0))
+        link.bind("<Button-1>", lambda e: self.app.open_desktop())
+        self.lbl_hint = tk.Label(body, text="", bg=BG, fg=SUB, font=_font(9),
+                                 anchor="w")
+        self.lbl_hint.pack(fill="x", padx=pad)
 
-        # ---- 状态卡
-        card = Card(wrap)
-        card.pack(fill="x")
-        self._row(card, "监视目录", "lbl_desktop")
-        self._row(card, "下载目录", "lbl_downloads")
-        self._row(card, "科目文件夹", "lbl_subjects")
-        self._row(card, "检测方式", "lbl_mode")
-        self._row(card, "关注类型", "lbl_kinds")
-        tk.Frame(card, bg=CARD, height=px(8)).pack()
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", padx=pad, pady=(px(18), px(6)))
+        self.btn_check = AnimButton(row, "立即检测", self._check_now,
+                                    kind="primary", width=px(132), height=44)
+        self.btn_check.pack(side="left")
+        self.btn_archive = AnimButton(row, "一键归档", self._archive_now,
+                                      kind="soft", width=px(112), height=44)
+        self.btn_archive.pack(side="left", padx=px(10))
+        self.btn_pause = AnimButton(row, "暂停提醒", self._toggle_pause,
+                                    kind="ghost", width=px(112), height=44)
+        self.btn_pause.pack(side="left")
+        AnimButton(row, "设置", self.app.open_settings, kind="ghost",
+                   width=px(88), height=44).pack(side="right")
 
-        # ---- 操作按钮
-        btns = tk.Frame(wrap, bg=BG)
-        btns.pack(fill="x", pady=(px(12), 0))
-        for i in range(4):
-            btns.columnconfigure(i, weight=1, uniform="b")
-        self.btn_check = FlatButton(btns, "立即检测", self._check_now, "primary")
-        self.btn_check.grid(row=0, column=0, sticky="ew", padx=(0, px(4)))
-        self.btn_pause = FlatButton(btns, "暂停提醒", self._toggle_pause)
-        self.btn_pause.grid(row=0, column=1, sticky="ew", padx=px(4))
-        self.btn_desktop = FlatButton(btns, "打开桌面", self.app.open_desktop)
-        self.btn_desktop.grid(row=0, column=2, sticky="ew", padx=px(4))
-        self.btn_settings = FlatButton(btns, "设置", self.app.open_settings)
-        self.btn_settings.grid(row=0, column=3, sticky="ew", padx=(px(4), 0))
+        scroll = ScrollArea(body, bg=BG)
+        scroll.pack(fill="both", expand=True, padx=pad, pady=(px(14), px(10)))
+        self.scroll = scroll
+        wrap = scroll.body
 
-        # ---- 科目列表
-        card2 = Card(wrap, "科目文件夹（双击可直接打开）")
-        card2.pack(fill="both", expand=True, pady=(px(12), 0))
-        holder = tk.Frame(card2, bg=CARD)
-        holder.pack(fill="both", expand=True, padx=px(14), pady=(px(4), px(12)))
-        self.list_subjects = tk.Listbox(
-            holder, bg=SOFT, fg=TEXT, font=_font(10), relief="flat",
-            bd=0, highlightthickness=0, activestyle="none",
-            selectbackground="#DCE9F7", selectforeground=TEXT, height=5)
-        sb = tk.Scrollbar(holder, command=self.list_subjects.yview,
-                          relief="flat", bd=0, width=px(12))
-        self.list_subjects.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.list_subjects.pack(side="left", fill="both", expand=True)
-        self.list_subjects.bind("<Double-Button-1>", self._open_selected)
+        # ---- 科目卡片
+        card1 = self._card(wrap, "科目文件夹", "双击打开对应文件夹")
+        self.chip_box = tk.Frame(card1, bg=SURFACE)
+        self.chip_box.pack(fill="x", padx=px(18), pady=(px(2), px(10)))
 
-        # ---- 最近记录
-        card3 = Card(wrap, "最近的归档记录")
-        card3.pack(fill="x", pady=(px(12), 0))
-        self.txt_log = tk.Text(
-            card3, bg=SOFT, fg=TEXT, font=_font(9), relief="flat",
-            bd=0, highlightthickness=0, height=6, wrap="none",
-            state="disabled", padx=px(8), pady=px(6))
-        self.txt_log.pack(fill="both", expand=True, padx=px(14),
-                          pady=(px(4), px(12)))
+        # ---- 归档记录
+        card2 = self._card(wrap, "最近的归档", "按时间倒序，最新的在最上面")
+        self.log_box = tk.Frame(card2, bg=SURFACE)
+        self.log_box.pack(fill="x", padx=px(18), pady=(px(2), px(10)))
 
-    def _row(self, card, label, attr):
-        row = tk.Frame(card, bg=CARD)
-        row.pack(fill="x", padx=px(14), pady=px(3))
-        tk.Label(row, text=label, bg=CARD, fg=MUTED, font=_font(9),
-                 width=8, anchor="w").pack(side="left")
-        lbl = tk.Label(row, text="-", bg=CARD, fg=TEXT, font=_font(9),
-                       anchor="w", justify="left",
-                       wraplength=WIDTH - px(150))
-        lbl.pack(side="left", fill="x", expand=True)
-        setattr(self, attr, lbl)
+        # ---- 小提示
+        card3 = self._card(wrap, "小提示", "不需要记任何命令")
+        tips = [
+            "新文件出现时会弹人物气泡，点一下就归到对应科目文件夹。",
+            "「一键归档」会先处理能认出的文件，认不出的再逐个问您。",
+            "所有设置都能在「设置」里改，配置只保存在本机。",
+        ]
+        for tip in tips:
+            line = tk.Frame(card3, bg=SURFACE)
+            line.pack(fill="x", padx=px(18), pady=(0, px(8)))
+            tk.Label(line, text="·", bg=SURFACE, fg=VIOLET,
+                     font=_font(12, True), width=2).pack(side="left")
+            tk.Label(line, text=tip, bg=SURFACE, fg=SUB, font=_font(9),
+                     anchor="w", justify="left").pack(side="left", fill="x",
+                                                      expand=True)
+        tk.Frame(card3, bg=SURFACE, height=px(8)).pack()
+
+        # ---- 状态条
+        self.lbl_foot = tk.Label(body, text="", bg=BG, fg=SUB, font=_font(8),
+                                 anchor="w")
+        self.lbl_foot.pack(fill="x", padx=pad, pady=(0, px(12)))
+
+    def _card(self, parent, title, sub=""):
+        outer = tk.Frame(parent, bg=SURFACE, highlightthickness=1,
+                         highlightbackground=LINE)
+        outer.pack(fill="x", pady=(0, px(10)))
+        head = tk.Frame(outer, bg=SURFACE)
+        head.pack(fill="x", padx=px(18), pady=(px(13), px(6)))
+        tk.Label(head, text=title, bg=SURFACE, fg=INK,
+                 font=_font(12, True)).pack(side="left")
+        if sub:
+            tk.Label(head, text=sub, bg=SURFACE, fg=SUB,
+                     font=_font(8)).pack(side="right", pady=(px(4), 0))
+        return outer
+
+    # ------------------------------------------------------------ 左侧渐变
+    def _paint_side(self):
+        c = self.side
+        c.delete("all")
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+            w, h = SIDEBAR, HEIGHT
+            top = (34, 71, 128)
+            bot = (72, 96, 190)
+            img = Image.new("RGB", (w, h))
+            d = ImageDraw.Draw(img)
+            for y in range(h):
+                t = y / float(max(1, h - 1))
+                col = tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3))
+                d.line([(0, y), (w, y)], fill=col, width=1)
+            # 柔和光斑：高斯模糊后再叠一层很淡的白
+            from PIL import ImageFilter
+            glow = Image.new("L", (w, h), 0)
+            gd = ImageDraw.Draw(glow)
+            gd.ellipse([-w * 0.45, -h * 0.30, w * 0.72, h * 0.34], fill=54)
+            gd.ellipse([w * 0.52, h * 0.56, w * 1.55, h * 1.30], fill=44)
+            glow = glow.filter(ImageFilter.GaussianBlur(max(24, w // 12)))
+            white = Image.new("RGB", (w, h), "#FFFFFF")
+            img = Image.composite(white, img, glow)
+            photo = ImageTk.PhotoImage(img)
+            self._photos.append(photo)
+            c.create_image(0, 0, anchor="nw", image=photo)
+        except Exception:
+            c.configure(bg="#2F4B86")
+        c.create_text(px(30), px(34), text="classDesktopManager", anchor="w",
+                      fill="#FFFFFF", font=_font(15, True))
+        self.lbl_side_state = c.create_text(px(30), px(60), text="", anchor="w",
+                                            fill="#C9D8F2", font=_font(8))
+        # 状态胶囊
+        round_rect(c, px(24), px(84), px(196), px(126), px(21),
+                   fill="#2A4780", outline="")
+        self.dot = c.create_oval(px(38), px(99), px(48), px(109),
+                                 fill="#5AD1A0", outline="")
+        self.txt_state = c.create_text(px(58), px(104), text="正在守护",
+                                       anchor="w", fill="#FFFFFF",
+                                       font=_font(9, True))
+
+        # 统计
+        self.stat_items = []
+        labels = [("科目", "stat_subjects"), ("今日归档", "stat_today"),
+                  ("待整理", "stat_pending")]
+        y = px(160)
+        for i, (name, _k) in enumerate(labels):
+            self.stat_items.append(c.create_text(
+                px(30), y + px(6), text="0", anchor="w", fill="#FFFFFF",
+                font=_font(18, True)))
+            c.create_text(px(30), y + px(34), text=name, anchor="w",
+                          fill="#A9BFE4", font=_font(8))
+            y += px(66)
+
+        # 人物
+        try:
+            from PIL import Image, ImageTk
+            cid = self.app.cfg.get("character") or "teacher_f"
+            files = paths.character_files(cid) or []
+            path = files[0] if files else ""
+            if path and os.path.isfile(path):
+                im = Image.open(path).convert("RGBA")
+                th = px(232)
+                ratio = th / float(im.height)
+                im = im.resize((max(1, int(im.width * ratio)), th),
+                               Image.LANCZOS)
+                photo = ImageTk.PhotoImage(im)
+                self._photos.append(photo)
+                c.create_image(SIDEBAR / 2.0, HEIGHT + px(2), anchor="s",
+                               image=photo)
+        except Exception:
+            pass
+        c.create_text(px(30), HEIGHT - px(26), text="v%s · GPL-3.0" %
+                      paths.APP_VERSION, anchor="w", fill="#8FA6CC",
+                      font=_font(8))
 
     # ------------------------------------------------------------ 刷新
     def refresh(self):
@@ -179,93 +267,140 @@ class MainWindow:
         app = self.app
         cfg = app.cfg
         paused = bool(cfg.get("paused"))
-        watch_dl = bool(cfg.get("watch_downloads"))
-        self.lbl_status.configure(
-            text=("已暂停提醒 · 单击「继续提醒」恢复" if paused
-                  else "正在后台监视桌面%s · 新文件会弹出人物提示"
-                       % ("和下载文件夹" if watch_dl else "")))
-        self.lbl_desktop.configure(
-            text=short_path(cfg.get("desktop_path") or "-", 34))
-        if watch_dl:
-            dl_path = app.downloads or app.resolve_downloads_path()
-            dl_text = (short_path(dl_path, 32) if dl_path
-                       else "没找到下载文件夹，请到设置里指定")
-        else:
-            dl_text = "未监视（可在设置里开启）"
-        self.lbl_downloads.configure(
-            text=dl_text,
-            fg=TEXT if watch_dl else MUTED)
-        names = config.subject_names(cfg)
-        self.lbl_subjects.configure(text="%d 个 · %s" % (
-            len(names), "、".join(names[:6]) + ("…" if len(names) > 6 else "")))
+        self.lbl_date.configure(text=time.strftime("%Y 年 %m 月 %d 日  %H:%M"))
         mode = cfg.get("detect_mode", "smart")
-        self.lbl_mode.configure(text={
-            "smart": "智能（U 盘来源，或关注类型的新文件）",
-            "usb": "仅 U 盘来源",
-            "all": "桌面新增任何文件",
-            "off": "关闭提醒",
-        }.get(mode, mode))
-        kinds = config.auto_kinds(cfg)
-        if kinds:
-            text = "、".join(config.kind_label(k) for k in kinds)
-            if cfg.get("ask_unknown", True):
-                text += "（认不出科目时会问您放哪儿）"
-        else:
-            text = "未选择（只提醒能认出科目的文件）"
-        self.lbl_kinds.configure(text=text)
-        self.btn_pause.configure(text="继续提醒" if paused else "暂停提醒",
-                                 bg=OK if paused else "#FFFFFF",
-                                 fg="#FFFFFF" if paused else TEXT,
-                                 activebackground="#276749" if paused else "#E8EEF6")
+        names = config.subject_names(cfg)
+        hist = config.load_history()
+        today0 = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+        today = 0
+        for rec in hist:
+            try:
+                if float(rec.get("ts") or 0) >= today0:
+                    today += 1
+            except (TypeError, ValueError):
+                continue
+        pending = self._pending_count()
 
-        self.list_subjects.delete(0, "end")
-        desktop = cfg.get("desktop_path") or ""
-        for n in names:
-            exists = os.path.isdir(os.path.join(desktop, n))
-            self.list_subjects.insert(
-                "end", "  %s   %s" % ("[已有]" if exists else "[待建]", n))
+        self.side.itemconfigure(self.txt_state,
+                               text="已暂停提醒" if paused else "正在守护")
+        self.side.itemconfigure(self.dot,
+                               fill="#F4C063" if paused else "#5AD1A0")
+        self.side.itemconfigure(self.lbl_side_state,
+                               text="暂停中 · 随时可以继续" if paused
+                               else "后台监视中 · 新文件会提醒")
+        self.side.itemconfigure(self.stat_items[0], text=str(len(names)))
+        self.side.itemconfigure(self.stat_items[1], text=str(today))
+        self.side.itemconfigure(self.stat_items[2], text=str(pending))
 
-        hist = config.load_history()[-14:]
-        self.txt_log.configure(state="normal")
-        self.txt_log.delete("1.0", "end")
+        self.lbl_hint.configure(
+            text=("提醒已暂停，点「继续提醒」恢复" if paused else
+                  "检测方式：%s · 关注 %s%s" % (
+                      MODE_TEXT.get(mode, mode),
+                      "、".join(config.kind_label(k)
+                               for k in config.auto_kinds(cfg)) or "无",
+                      " · 含下载文件夹" if cfg.get("watch_downloads") else "")))
+        self.btn_pause.set_text("继续提醒" if paused else "暂停提醒")
+        self.btn_pause.set_kind("soft" if paused else "ghost")
+
+        self.lbl_foot.configure(
+            text="配置：%s    ·    托盘图标单击可打开本窗口" %
+                 short_path(paths.appdata_dir(), 48))
+
+        sig = "|".join([str(len(hist)), str(len(names)), str(paused),
+                        cfg.get("watch_downloads") and "1" or "0"])
+        if sig != self._sig:
+            self._sig = sig
+            self._rebuild_subjects(names)
+            self._rebuild_log(hist)
+
+    def _pending_count(self):
+        try:
+            items, unknown = self.app._scan_pending()
+            return len(items) + len(unknown)
+        except Exception:
+            return 0
+
+    def _rebuild_subjects(self, names):
+        for w in list(self.chip_box.children.values()):
+            w.destroy()
+        if not names:
+            tk.Label(self.chip_box, text="还没有科目，去设置里添加吧",
+                     bg=SURFACE, fg=SUB, font=_font(9)).pack(anchor="w")
+            return
+        line = tk.Frame(self.chip_box, bg=SURFACE)
+        line.pack(fill="x")
+        used = 0
+        limit = WIDTH - SIDEBAR - px(34) * 2 - px(36) * 2
+        desktop = self.app.desktop
+        for name in names:
+            exists = os.path.isdir(os.path.join(desktop, name))
+            text = ("● " if exists else "○ ") + name
+            cw = px(30) + px(13) * len(text)
+            if used + cw > limit:
+                line = tk.Frame(self.chip_box, bg=SURFACE)
+                line.pack(fill="x")
+                used = 0
+            b = self._chip(line, text, exists, name)
+            b.pack(side="left", padx=(0, px(8)), pady=(0, px(8)))
+            used += cw + px(8)
+
+    def _chip(self, parent, text, exists, subject):
+        cv = tk.Canvas(parent, bg=SURFACE, highlightthickness=0, bd=0,
+                       takefocus=0, height=px(34),
+                       width=px(30) + px(13) * len(text))
+        color = BRAND_D if exists else SUB
+        fill = CHIP if exists else "#F1F4F9"
+
+        def draw(hover=False):
+            cv.delete("all")
+            w = int(cv.cget("width"))
+            round_rect(cv, 1, 1, w - 1, px(33), px(11),
+                       fill=fill if not hover else "#E2ECFC", outline="")
+            cv.create_text(w / 2.0, px(17), text=text, fill=color,
+                           font=_font(9, exists))
+        draw()
+        cv.bind("<Enter>", lambda e: draw(True))
+        cv.bind("<Leave>", lambda e: draw(False))
+        cv.bind("<Button-1>", lambda e: self.app.open_subject_folder(subject))
+        return cv
+
+    def _rebuild_log(self, hist):
+        for w in list(self.log_box.children.values()):
+            w.destroy()
         if not hist:
-            self.txt_log.insert("end", "还没有归档记录。\n")
-        else:
-            for rec in reversed(hist):
-                self.txt_log.insert("end", "· %s  →  %s\n"
-                                    % (config.short_name(rec.get("name", ""), 30),
-                                       rec.get("subject", "")))
-        self.txt_log.configure(state="disabled")
+            tk.Label(self.log_box, text="还没有归档记录", bg=SURFACE, fg=SUB,
+                     font=_font(9)).pack(anchor="w", pady=px(4))
+            return
+        for rec in list(reversed(hist))[:8]:
+            row = tk.Frame(self.log_box, bg=SURFACE)
+            row.pack(fill="x", pady=px(3))
+            tk.Label(row, text="↳", bg=SURFACE, fg=VIOLET,
+                     font=_font(10, True), width=2).pack(side="left")
+            tk.Label(row, text=config.short_name(rec.get("name", ""), 34),
+                     bg=SURFACE, fg=INK, font=_font(9), anchor="w").pack(
+                side="left", fill="x", expand=True)
+            tk.Label(row, text=rec.get("subject", ""), bg=SURFACE, fg=BRAND_D,
+                     font=_font(9, True)).pack(side="right", padx=(px(10), 0))
+            tk.Label(row, text=_ago(rec.get("ts")), bg=SURFACE, fg=SUB,
+                     font=_font(8), width=7, anchor="e").pack(side="right")
 
-    # ------------------------------------------------------------ 交互
-    def _toggle_pause(self):
-        self.app.toggle_pause()
-
+    # ------------------------------------------------------------ 动作
     def _check_now(self):
         self.app._spawn(self.app.check_now)
 
-    def _open_selected(self, _evt=None):
-        sel = self.list_subjects.curselection()
-        if not sel:
-            return
-        raw = self.list_subjects.get(sel[0])
-        name = raw.split("]", 1)[-1].strip()
-        if name:
-            self.app.open_subject_folder(name)
+    def _archive_now(self):
+        self.app._spawn(self.app.archive_now)
+
+    def _toggle_pause(self):
+        self.app.toggle_pause()
+        self.refresh()
 
     def _about(self):
         messagebox.showinfo(
             paths.APP_NAME,
-            "版本 %s\n\n把 U 盘里的文件复制到桌面时，我会用人物对话气泡提醒您\n"
-            "把它放进对应的科目文件夹，还可以一键帮您移过去。\n\n"
-            "开启「同时监视下载文件夹」后，下载完成的文件也会这样提醒。\n\n"
+            "版本 %s\n\n监视桌面（和下载文件夹）里的新文件，用人物气泡问您\n"
+            "要不要放进对应的科目文件夹，也可以一键帮您移过去。\n\n"
             "开源仓库：https://github.com/olykin/classDesktopManager\n"
             "（使用 GPL-3.0-or-later 许可证）\n\n"
             "配置文件：%s" % (paths.APP_VERSION, paths.appdata_dir()),
             parent=self.win)
-
-    def on_close(self):
-        if self.app.cfg.get("close_to_tray", True):
-            self.hide()
-        else:
-            self.app.shutdown()

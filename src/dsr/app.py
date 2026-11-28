@@ -70,6 +70,8 @@ class App:
         self._char_rot = 0         # 多立绘形象的轮换计数
         self._update_info = None   # 最近一次查到的新版本
         self._update_busy = False
+        self._last_clean = 0.0     # 上次自动清理时间
+        self._ci_auto_day = ""     # ClassIsland 自动归档已触发的日期
 
     # =============================================================== 启动
     def start(self):
@@ -81,6 +83,7 @@ class App:
         self._sync_autostart()
         self.root.after(120, self._pump_ui)
         self.root.after(4000, lambda: self.check_updates(False))
+        self.root.after(12000, self._periodic_tick)
 
     def _start_ui_thread(self):
         def setup(thread):
@@ -337,6 +340,84 @@ class App:
                 lambda: self.tray.set_paused(bool(self.cfg.get("paused"))))
         self.refresh_main()
 
+    # ============================================================ 自动清理
+    def cleanup_history(self, force=False):
+        """按保留天数删除桌面科目文件夹里的旧归档文件，并同步清理历史。"""
+        days = int(self.cfg.get("auto_clean_days") or 0)
+        if days <= 0 and not force:
+            return 0, 0
+        if days <= 0:
+            return 0, 0
+        cutoff = time.time() - days * 86400
+        kept, targets = [], []
+        for rec in config.load_history():
+            try:
+                ts = float(rec.get("ts"))
+            except (TypeError, ValueError):
+                kept.append(rec)          # 老记录没有时间，先保留
+                continue
+            if ts >= cutoff:
+                kept.append(rec)
+                continue
+            path = os.path.join(self.desktop, str(rec.get("subject") or ""),
+                                str(rec.get("name") or ""))
+            try:
+                if os.path.isfile(path):
+                    targets.append(path)
+            except OSError:
+                pass
+        removed = 0
+        if targets:
+            removed, failed = winapi.recycle(targets)
+            if failed:
+                _log("自动清理：%d 个文件没能删除" % failed)
+        # 没删成功的文件，历史记录也保留，下次再试
+        still = set(os.path.normcase(t) for t in targets if os.path.exists(t))
+        if still:
+            for rec in config.load_history():
+                try:
+                    ts = float(rec.get("ts"))
+                except (TypeError, ValueError):
+                    continue
+                if ts >= cutoff:
+                    continue
+                path = os.path.join(self.desktop, str(rec.get("subject") or ""),
+                                    str(rec.get("name") or ""))
+                if os.path.normcase(path) in still:
+                    kept.append(rec)
+        if len(kept) != len(config.load_history()):
+            config.rewrite_history(kept)
+        if removed or targets:
+            _log("自动清理：删除 %d 个超过 %d 天的归档文件" % (removed, days))
+        return removed, len(targets) - removed
+
+    def _periodic_tick(self):
+        """低频巡检：自动清理 + ClassIsland 定时一键归档。"""
+        if self._closing:
+            return
+        try:
+            now = time.time()
+            if now - self._last_clean > 1800:
+                self._last_clean = now
+                if int(self.cfg.get("auto_clean_days") or 0) > 0:
+                    self._spawn(self.cleanup_history)
+            if self.cfg.get("classisland_enabled"):
+                st = lesson.plugin_settings()
+                hhmm = st.get("auto_time") or ""
+                today = time.strftime("%Y-%m-%d")
+                if hhmm and time.strftime("%H:%M") == hhmm \
+                        and self._ci_auto_day != today:
+                    self._ci_auto_day = today
+                    _log("ClassIsland 定时触发一键归档：%s" % hhmm)
+                    self._spawn(self.archive_now)
+        except Exception as e:  # noqa: BLE001
+            _log("巡检异常：%r" % (e,))
+        finally:
+            try:
+                self.root.after(20000, self._periodic_tick)
+            except Exception:
+                pass
+
     # ============================================================ 内置更新
     def open_url(self, url):
         try:
@@ -354,7 +435,8 @@ class App:
 
         def work():
             try:
-                info = update.fetch_latest()
+                info = update.fetch_latest(
+                    source=self.cfg.get("update_source", "github"))
             except Exception:  # noqa: BLE001
                 info = None
             finally:
@@ -451,7 +533,8 @@ class App:
         }, duration=6)
         dest = os.path.join(update.download_dir(),
                             "classDesktopManager-%s.exe" % info["version"])
-        ok, err = update.download(info.get("asset_url") or "", dest)
+        ok, err = update.download(info.get("asset_url") or "", dest,
+                                  source=self.cfg.get("update_source", "github"))
         if not ok:
             _log("更新下载失败：%s" % err)
             self._show({
@@ -559,9 +642,11 @@ class App:
         if self.cfg.get("classisland_enabled"):
             info = lesson.current()
             if info:
-                lesson_subject = info["subject"]
-                subject = lesson_subject
-                reason = "来自 ClassIsland 当前课程"
+                excluded = lesson.plugin_settings().get("excluded") or []
+                if info["subject"] not in excluded:
+                    lesson_subject = info["subject"]
+                    subject = lesson_subject
+                    reason = "来自 ClassIsland 当前课程"
 
         # 桌面已有同名/别名文件夹时优先用它（例如英语课优先归到 English）
         if subject:

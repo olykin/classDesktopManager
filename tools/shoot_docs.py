@@ -201,7 +201,10 @@ def build_env():
     import json
     with open(os.path.join(APP_TMP, "classDesktopManager", "history.json"),
               "w", encoding="utf-8") as f:
-        json.dump([{"name": n, "subject": s} for n, s in hist],
+        now = time.time()
+        offs = [6 * 60, 3600, 2 * 3600, 86400]
+        json.dump([{"name": n, "subject": s, "ts": now - offs[i]}
+                   for i, (n, s) in enumerate(hist)],
                   f, ensure_ascii=False, indent=1)
 
     # 预置 ClassIsland 课程快照，设置页「课程联动」卡片可展示当前课程
@@ -211,6 +214,8 @@ def build_env():
         "onClass": True, "subject": "数学", "nextSubject": "英语",
         "lessonConfirmed": True, "classPlanEnabled": True,
         "classPlanLoaded": True,
+        "excludedSubjects": ["体育"],
+        "autoArchiveTime": "16:30",
     }
     with open(os.path.join(APP_TMP, "classDesktopManager", "classisland.json"),
               "w", encoding="utf-8") as f:
@@ -240,7 +245,7 @@ def run():
     def open_main():
         app.open_main()
         # 与默认窗口尺寸一致，位置挪到左上干净区
-        app.main_window.win.geometry("560x680+120+40")
+        app.main_window.win.geometry("880x650+120+40")
 
     at(700, open_main)
     at(1900, lambda: grab_window(app.main_window.win, "01-main"))
@@ -250,45 +255,36 @@ def run():
     def open_settings():
         app.cfg["classisland_enabled"] = True
         app.open_settings()
-        app.settings_window.win.geometry("620x720+120+30")
+        app.settings_window.win.geometry("900x680+120+30")
 
     at(3300, open_settings)
 
-    def scroll_to(index):
-        # 把指定卡片滚到顶部
+    def grab_page(index, name, wait=650):
         def do():
             try:
-                sf = app.settings_window.scroll
-                body = sf.body
-                body.update_idletasks()
-                cards = [w for w in body.winfo_children()
-                         if w.winfo_height() > 80]
-                target = cards[index]
-                total = sf.canvas.bbox("all")[3] or 1
-                sf.canvas.yview_moveto(
-                    max(0.0, target.winfo_y() / float(total)))
+                app.settings_window.goto(index, animate=False)
             except Exception as e:  # noqa: BLE001
-                print("scroll failed: %r" % (e,))
+                print("goto failed: %r" % (e,))
+            CTX["root"].update()
+            time.sleep(wait / 1000.0)
+            CTX["root"].update()
+            grab_window(app.settings_window.win, name)
         return do
 
-    at(4400, lambda: grab_window(app.settings_window.win, "05-settings"))
-    at(5300, scroll_to(3))
-    at(6300, lambda: grab_window(app.settings_window.win,
-                                 "08-settings-classisland"))
-    at(7200, scroll_to(4))
-    at(8300, lambda: grab_window(app.settings_window.win,
-                                 "06-settings-character"))
-    at(9300, lambda: app.settings_window.hide())
+    at(4400, grab_page(0, "05-settings"))
+    at(5900, grab_page(4, "08-settings-classisland"))
+    at(7400, grab_page(3, "06-settings-character"))
+    at(8900, grab_page(5, "14-settings-update"))
+    at(10400, lambda: app.settings_window.hide())
 
-    # 3) 认得出的文件 -> 建议归档气泡 ------------------------------------
     def make_docx():
         app.cfg["classisland_enabled"] = False
         p = os.path.join(FAKE, "第三单元数学测试卷.docx")
         with open(p, "wb") as f:
             f.write(b"x" * 184320)
 
-    at(9600, make_docx)
-    at(12000, lambda: grab_bubble("02-bubble"))
+    at(11400, make_docx)
+    at(13800, lambda: grab_bubble("02-bubble"))
 
     # 4) 一键归档成功气泡 ------------------------------------------------
     def click_move():
@@ -298,8 +294,8 @@ def run():
         if wins:
             wins[-1].fire("move")
 
-    at(12800, click_move)
-    at(14800, lambda: grab_bubble("03-done"))
+    at(14600, click_move)
+    at(16600, lambda: grab_bubble("03-done"))
 
     # 5) 认不出科目 -> 询问气泡 ------------------------------------------
     def make_unknown():
@@ -308,8 +304,8 @@ def run():
         with open(p, "wb") as f:
             f.write(b"x" * 40960)
 
-    at(15600, make_unknown)
-    at(18500, lambda: grab_bubble("04-bubble-ask"))
+    at(17400, make_unknown)
+    at(20300, lambda: grab_bubble("04-bubble-ask"))
 
     # 6) 「选择归档文件夹」窗口 ------------------------------------------
     def open_pick():
@@ -319,8 +315,8 @@ def run():
         app.open_picker(p, os.path.getsize(p), "桌面", "image")
         app.picker_window.win.geometry("580x620+220+70")
 
-    at(20100, open_pick)
-    at(22100, lambda: grab_window(app.picker_window.win, "07-picker"))
+    at(21900, open_pick)
+    at(23900, lambda: grab_window(app.picker_window.win, "07-picker"))
 
     def finish():
         if CTX["done"]:
@@ -329,7 +325,7 @@ def run():
         print("done: %s" % ", ".join(sorted(CTX["grabbed"])), flush=True)
         app.shutdown()
 
-    at(24000, finish)
+    at(25800, finish)
     try:
         root.mainloop()
     except KeyboardInterrupt:
