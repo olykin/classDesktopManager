@@ -26,3 +26,6 @@ desktop.ini
 classisland-plugin/bin/
 classisland-plugin/obj/
 classisland-plugin/cipx/
+
+# 发布产物：只上传到 GitHub Release，不进仓库
+dist/
