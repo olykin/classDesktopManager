@@ -114,6 +114,33 @@ def fetch_latest(timeout=10):
     return best
 
 
+def fetch_recent_releases(count=3, timeout=10):
+    """返回最近的正式版公告列表（按版本号倒序）。失败时返回 []。"""
+    try:
+        data = _get_json(API_RELEASES + "?per_page=20", timeout=timeout)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for rel in data:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "")
+        if not _TAG_RE.match(tag):
+            continue
+        out.append({
+            "version": tag.lstrip("vV"),
+            "tag": tag,
+            "name": rel.get("name") or tag,
+            "page": rel.get("html_url") or RELEASE_PAGE,
+            "notes": rel.get("body") or "",
+            "date": rel.get("published_at") or rel.get("created_at") or "",
+        })
+    out.sort(key=lambda r: version_tuple(r["tag"]), reverse=True)
+    return out[:max(1, int(count))]
+
+
 def download(url, dest, timeout=120):
     """下载到 dest（先写 .part），成功后改名。返回 (ok, 错误信息)。"""
     tmp = dest + ".part"

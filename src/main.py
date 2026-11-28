@@ -99,34 +99,58 @@ def main(argv=None):
     sys.excepthook = on_error
     root.report_callback_exception = on_error
 
-    app.start()
+    def startup_ui(skip_greeting=False):
+        """OOBE 之后（或老用户直接）进入托盘 / 主界面。"""
+        # --- 首启动问候
+        if cfg.get("first_run") and not skip_greeting:
+            cfg["first_run"] = False
+            config.save(cfg)
+            root.after(1400, app.first_run_greeting)
 
-    # --- 首启动问候
-    if cfg.get("first_run"):
-        cfg["first_run"] = False
-        config.save(cfg)
-        root.after(1400, app.first_run_greeting)
+        # --- 启动参数
+        start_min = bool(cfg.get("start_minimized", True))
+        if "--tray" in argv:
+            start_min = True
+        if "--settings" in argv:
+            root.after(300, app.open_settings)
+        elif not start_min:
+            root.after(200, app.open_main)
+        else:
+            root.after(600, lambda: app._show({
+                "title": "已在后台运行",
+                "body": ["我会一直在右下角托盘里待命，",
+                         "发现新文件就出来提醒您。"],
+                "hint": "单击托盘图标可以打开主界面或退出",
+                "accent": "#2B6CB0",
+                "buttons": [{"id": "main", "text": "打开主界面", "kind": "primary"},
+                            {"id": "dismiss", "text": "知道了", "kind": "ghost"}],
+            }, duration=8, on_action=lambda aid, win: (
+                win.begin_close(), app._ui(app.open_main))
+                if aid == "main" else None))
 
-    # --- 启动参数
-    start_min = bool(cfg.get("start_minimized", True))
-    if "--tray" in argv:
-        start_min = True
-    if "--settings" in argv:
-        root.after(300, app.open_settings)
-    elif not start_min:
-        root.after(200, app.open_main)
+    if cfg.get("oobe_done"):
+        app.start()
+        startup_ui()
     else:
-        root.after(600, lambda: app._show({
-            "title": "已在后台运行",
-            "body": ["我会一直在右下角托盘里待命，",
-                     "发现新文件就出来提醒您。"],
-            "hint": "单击托盘图标可以打开主界面或退出",
-            "accent": "#2B6CB0",
-            "buttons": [{"id": "main", "text": "打开主界面", "kind": "primary"},
-                        {"id": "dismiss", "text": "知道了", "kind": "ghost"}],
-        }, duration=8, on_action=lambda aid, win: (
-            win.begin_close(), app._ui(app.open_main))
-            if aid == "main" else None))
+        # --- 首次启动：先走三页引导，完成后才启动托盘与监视
+        from dsr.oobe import OobeWindow, create_desktop_shortcut
+
+        def oobe_done(result):
+            _boot_log("OOBE 完成：%r" % (result,))
+            cfg["autostart"] = bool(result.get("autostart"))
+            cfg["desktop_shortcut"] = bool(result.get("desktop_shortcut", True))
+            cfg["detect_mode"] = str(result.get("detect_mode") or "smart")
+            cfg["oobe_done"] = True
+            cfg["first_run"] = False
+            config.save(cfg)
+            if cfg.get("desktop_shortcut"):
+                ok, err = create_desktop_shortcut()
+                if not ok:
+                    _boot_log("创建桌面快捷方式失败：%s" % err)
+            app.start()
+            startup_ui(skip_greeting=True)
+
+        OobeWindow(root, cfg, oobe_done, app.shutdown)
 
     try:
         root.mainloop()

@@ -134,6 +134,8 @@ DEFAULTS = {
     "classisland_auto": False,      # 上课时是否直接归档（不弹提醒）
     "force_archive": False,         # 强制归档：去掉「稍后处理」和关闭键
     "update_notify": True,          # 有新版本时提醒（关闭后永不检查更新）
+    "oobe_done": False,             # 首次启动引导是否已完成
+    "desktop_shortcut": True,       # OOBE 里选择的桌面快捷方式
 }
 
 _CJK = re.compile(r"[\u3000-\u9fff\uf900-\ufaff]")
