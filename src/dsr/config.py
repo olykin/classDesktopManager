@@ -133,6 +133,7 @@ DEFAULTS = {
     "classisland_enabled": False,   # 是否按 ClassIsland 当前课程辅助分类
     "classisland_auto": False,      # 上课时是否直接归档（不弹提醒）
     "force_archive": False,         # 强制归档：去掉「稍后处理」和关闭键
+    "update_notify": True,          # 有新版本时提醒（关闭后永不检查更新）
 }
 
 _CJK = re.compile(r"[\u3000-\u9fff\uf900-\ufaff]")
@@ -227,6 +228,63 @@ def subject_exists(cfg, name):
         return False
     desktop = cfg.get("desktop_path") or paths_os_desktop()
     return os.path.isdir(os.path.join(desktop, name))
+
+
+# 中文科目名 -> 桌面上可能已经存在的英文文件夹名（老师自己建的）
+SUBJECT_ALIASES = {
+    "语文": ["chinese", "yuwen"],
+    "数学": ["math", "maths", "mathematics"],
+    "英语": ["english", "en"],
+    "物理": ["physics"],
+    "化学": ["chemistry"],
+    "生物": ["biology"],
+    "历史": ["history"],
+    "地理": ["geography"],
+    "科学": ["science"],
+    "音乐": ["music"],
+    "美术": ["art"],
+    "体育": ["pe", "sports"],
+    "信息技术": ["it", "computer", "ict"],
+    "道德与法治": ["politics"],
+}
+
+
+def resolve_subject_folder(cfg, subject):
+    """把建议的科目名落到桌面上真实存在的文件夹。
+
+    优先级：完全同名 > 大小写不同但同名 > 常见英文别名（如 英语 -> English）。
+    都找不到时原样返回，归档流程会新建同名文件夹。
+    """
+    subject = str(subject or "").strip()
+    if not subject:
+        return subject
+    desktop = cfg.get("desktop_path") or paths_os_desktop()
+    exact = os.path.join(desktop, subject)
+    if os.path.isdir(exact):
+        return subject
+    try:
+        entries = sorted(os.listdir(desktop))
+    except Exception:
+        return subject
+    lower = subject.lower()
+    for entry in entries:
+        if entry.lower() == lower and os.path.isdir(os.path.join(desktop, entry)):
+            return entry
+    want = list(SUBJECT_ALIASES.get(subject, []))
+    # 反过来：科目名本身是英文（English），桌面上可能只有「英语」文件夹
+    for cn, aliases in SUBJECT_ALIASES.items():
+        if lower in aliases and cn not in want:
+            want.append(cn)
+    if not want:
+        return subject
+    for entry in entries:
+        if not os.path.isdir(os.path.join(desktop, entry)):
+            continue
+        el = entry.lower()
+        if el in {w.lower() for w in want}:
+            return entry
+    return subject
+
 
 
 # --------------------------------------------------------------- 文件分类

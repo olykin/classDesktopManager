@@ -259,6 +259,8 @@ class MainWindow:
             "版本 %s\n\n把 U 盘里的文件复制到桌面时，我会用人物对话气泡提醒您\n"
             "把它放进对应的科目文件夹，还可以一键帮您移过去。\n\n"
             "开启「同时监视下载文件夹」后，下载完成的文件也会这样提醒。\n\n"
+            "开源仓库：https://github.com/olykin/classDesktopManager\n"
+            "（使用 GPL-3.0-or-later 许可证）\n\n"
             "配置文件：%s" % (paths.APP_VERSION, paths.appdata_dir()),
             parent=self.win)
 

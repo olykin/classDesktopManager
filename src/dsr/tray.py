@@ -152,7 +152,7 @@ class TrayIcon:
                                "设置(&S)")
             user32.AppendMenuW(menu, winapi.MF_SEPARATOR, 0, None)
             user32.AppendMenuW(menu, winapi.MF_STRING, winapi.IDM_CHECK,
-                               "立即检测桌面(&C)")
+                               "一键归档未归档文件(&A)")
             user32.AppendMenuW(menu, winapi.MF_STRING, winapi.IDM_OPEN_DESKTOP,
                                "打开桌面文件夹(&D)")
             flags = winapi.MF_STRING | (winapi.MF_CHECKED if self._paused else 0)

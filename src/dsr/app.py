@@ -16,11 +16,12 @@ from __future__ import annotations
 import os
 import queue
 import shutil
+import sys
 import threading
 import time
 import traceback
 
-from . import config, lesson, paths, usbscan, winapi
+from . import config, lesson, paths, update, usbscan, winapi
 from .bubble import BubbleManager
 from .desktopwatch import DesktopWatcher
 from .tray import TrayIcon
@@ -67,6 +68,8 @@ class App:
         self._last_alert = 0.0
         self._recent = {}          # path -> 提醒时间，避免重复打扰
         self._char_rot = 0         # 多立绘形象的轮换计数
+        self._update_info = None   # 最近一次查到的新版本
+        self._update_busy = False
 
     # =============================================================== 启动
     def start(self):
@@ -77,6 +80,7 @@ class App:
         self._start_detect_worker()
         self._sync_autostart()
         self.root.after(120, self._pump_ui)
+        self.root.after(4000, lambda: self.check_updates(False))
 
     def _start_ui_thread(self):
         def setup(thread):
@@ -244,7 +248,7 @@ class App:
         elif cmd == winapi.IDM_OPEN_DESKTOP:
             self.open_desktop()
         elif cmd == winapi.IDM_CHECK:
-            self._spawn(self.check_now)
+            self._spawn(self.archive_now)
         elif cmd == winapi.IDM_PAUSE:
             self._ui(self.toggle_pause)
 
@@ -333,6 +337,177 @@ class App:
                 lambda: self.tray.set_paused(bool(self.cfg.get("paused"))))
         self.refresh_main()
 
+    # ============================================================ 内置更新
+    def open_url(self, url):
+        try:
+            os.startfile(url)                   # noqa: S606
+        except Exception as e:  # noqa: BLE001
+            _log("打开链接失败：%r" % (e,))
+
+    def check_updates(self, manual=True):
+        """检查新版本。manual=False 时遵守「不再提醒」设置。"""
+        if self._closing or self._update_busy:
+            return
+        if not manual and not self.cfg.get("update_notify", True):
+            return
+        self._update_busy = True
+
+        def work():
+            try:
+                info = update.fetch_latest()
+            except Exception:  # noqa: BLE001
+                info = None
+            finally:
+                self._update_busy = False
+            cur = paths.APP_VERSION
+            if info and update.is_newer(info["version"], cur):
+                self._update_info = info
+                self._ui(lambda: self._show_update_bubble(info))
+            elif manual:
+                self._ui(lambda: self._show_no_update(bool(info)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_no_update(self, ok):
+        if ok:
+            self._show({
+                "title": "已经是最新版本啦",
+                "body": ["当前版本 v%s" % paths.APP_VERSION],
+                "hint": "有新版本时我会第一时间提醒您",
+                "buttons": [{"id": "dismiss", "text": "好的", "kind": "primary"}],
+                "accent": "#2F855A",
+            }, duration=8)
+        else:
+            self._show({
+                "title": "暂时检查不到更新",
+                "body": ["网络好像不太通顺……"],
+                "hint": "过一会儿再试试，或到软件仓库的 Releases 页面看看",
+                "buttons": [
+                    {"id": "page", "text": "打开下载页", "kind": "primary"},
+                    {"id": "dismiss", "text": "知道了", "kind": "ghost"},
+                ],
+                "accent": "#B7791F",
+            }, duration=10, on_action=lambda aid, win: (
+                win.begin_close(), self.open_url(update.RELEASE_PAGE))
+                if aid == "page" else None)
+
+    def _show_update_bubble(self, info):
+        notes = [ln.strip() for ln in (info.get("notes") or "").splitlines()
+                 if ln.strip()]
+        bullet = ""
+        for ln in notes:
+            if ln.startswith("#"):
+                continue
+            bullet = ln.lstrip("-*• ").strip()
+            if bullet:
+                break
+        body = ["当前版本 v%s" % paths.APP_VERSION,
+                "最新版本 v%s" % info["version"]]
+        if bullet:
+            body.append(config.short_name(bullet, 40))
+        spec = {
+            "title": "发现新版本 v%s" % info["version"],
+            "body": body,
+            "hint": "点「立即更新」会下载新版本并自动替换，不用重新安装",
+            "buttons": [
+                {"id": "update", "text": "立即更新", "kind": "primary"},
+                {"id": "later", "text": "以后再说", "kind": "ghost"},
+                {"id": "never", "text": "不再提醒", "kind": "ghost"},
+            ],
+            "accent": "#2B6CB0",
+        }
+
+        def action(aid, win):
+            if aid == "update":
+                win.begin_close()
+                self._spawn(self._start_update, info)
+            elif aid == "later":
+                win.begin_close()
+            elif aid == "never":
+                win.begin_close()
+                self.cfg["update_notify"] = False
+                config.save(self.cfg)
+                self._show({
+                    "title": "好的，不再提醒更新",
+                    "body": ["以后不会主动检查新版本。"],
+                    "hint": "需要时可以到设置里重新打开「自动检查更新」",
+                    "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+                    "accent": "#6B7280",
+                }, duration=8)
+                self.refresh_main()
+
+        self._show(spec, duration=self._archive_duration(20), on_action=action)
+
+    def _start_update(self, info):
+        if not update.can_self_update():
+            self._ui(lambda: self.open_url(info.get("page") or update.RELEASE_PAGE))
+            return
+        self._show({
+            "title": "正在下载新版本……",
+            "body": ["v%s" % info["version"]],
+            "hint": "下载完成后会提示您重启更新，请稍等一下",
+            "buttons": [{"id": "dismiss", "text": "知道了", "kind": "ghost"}],
+            "accent": "#2B6CB0",
+        }, duration=6)
+        dest = os.path.join(update.download_dir(),
+                            "classDesktopManager-%s.exe" % info["version"])
+        ok, err = update.download(info.get("asset_url") or "", dest)
+        if not ok:
+            _log("更新下载失败：%s" % err)
+            self._show({
+                "title": "更新下载失败",
+                "body": ["%s" % config.short_name(err, 60)],
+                "hint": "可以稍后再试，或到 Release 页面手动下载",
+                "buttons": [
+                    {"id": "page", "text": "打开下载页", "kind": "primary"},
+                    {"id": "dismiss", "text": "知道了", "kind": "ghost"},
+                ],
+                "accent": "#C53030",
+            }, duration=14, on_action=lambda aid, win: (
+                win.begin_close(), self.open_url(info.get("page") or update.RELEASE_PAGE))
+                if aid == "page" else None)
+            return
+        self._ui(lambda: self._show_update_ready(dest, info))
+
+    def _show_update_ready(self, dest, info):
+        spec = {
+            "title": "更新已经下载好了",
+            "body": ["版本 v%s" % info["version"],
+                     "现在重启会自动替换成新版本。"],
+            "hint": "重启前请保存正在编辑的文件",
+            "buttons": [
+                {"id": "restart", "text": "立即重启并更新", "kind": "primary"},
+                {"id": "later", "text": "稍后", "kind": "ghost"},
+            ],
+            "accent": "#2F855A",
+        }
+
+        def action(aid, win):
+            if aid == "restart":
+                win.begin_close()
+                self._apply_and_exit(dest)
+            elif aid == "later":
+                win.begin_close()
+
+        self._show(spec, duration=self._archive_duration(30), on_action=action)
+
+    def _apply_and_exit(self, new_exe):
+        target = sys.executable if paths.is_frozen() else ""
+        if not target:
+            self.open_url(update.RELEASE_PAGE)
+            return
+        if update.apply_update(new_exe, target):
+            _log("应用更新：%s -> %s" % (new_exe, target))
+            self.shutdown()
+        else:
+            self._show({
+                "title": "没能自动替换",
+                "body": ["新版本已经下载到：", config.short_name(new_exe, 60)],
+                "hint": "可以退出软件后手动用它覆盖旧文件",
+                "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+                "accent": "#C53030",
+            }, duration=16)
+
     # ============================================================ 新文件
     def _on_new_file(self, path, size, mtime, origin="桌面"):
         if self._closing:
@@ -387,6 +562,10 @@ class App:
                 lesson_subject = info["subject"]
                 subject = lesson_subject
                 reason = "来自 ClassIsland 当前课程"
+
+        # 桌面已有同名/别名文件夹时优先用它（例如英语课优先归到 English）
+        if subject:
+            subject = config.resolve_subject_folder(self.cfg, subject)
 
         # 认不出科目时，是否值得开口问老师
         ask = (not subject) and scoped and bool(self.cfg.get("ask_unknown", True))
@@ -653,16 +832,26 @@ class App:
             if aid == "open" else None)
 
     # ============================================================ 立即检测
-    def check_now(self):
-        if self.cfg.get("paused"):
-            self._show({
-                "title": "现在是暂停状态哦",
-                "body": ["提醒已经被暂停了。"],
-                "hint": "可以在托盘菜单或主界面里继续提醒",
-                "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
-                "accent": "#B7791F",
-            }, duration=8)
-            return
+    def _paused_bubble(self):
+        self._show({
+            "title": "现在是暂停状态哦",
+            "body": ["提醒已经被暂停了。"],
+            "hint": "可以在托盘菜单或主界面里继续提醒",
+            "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+            "accent": "#B7791F",
+        }, duration=8)
+
+    def _tidy_bubble(self):
+        self._show({
+            "title": "文件夹很整洁",
+            "body": ["没有发现需要归档的文件。"],
+            "hint": "把 U 盘里的文件复制到桌面，或下载新文件，我会立刻提醒您",
+            "buttons": [{"id": "dismiss", "text": "好的", "kind": "primary"}],
+            "accent": "#2F855A",
+        }, duration=10)
+
+    def _scan_pending(self):
+        """扫描桌面 / 下载文件夹，返回 (可自动归档, 需要指定的)。"""
         items = []      # (full, name, subject, 来源)
         unknown = []    # (full, 来源)
         folders = [(self.desktop, "桌面")]
@@ -682,22 +871,53 @@ class App:
                         continue
                     if config.is_shortcut(entry):
                         continue
-                    subject, reason = config.suggest_subject(entry, self.cfg)
+                    subject, _reason = config.suggest_subject(entry, self.cfg)
                     if subject:
+                        subject = config.resolve_subject_folder(self.cfg, subject)
                         items.append((full, entry, subject, source))
                     elif config.in_scope(entry, self.cfg) \
                             and self.cfg.get("ask_unknown", True):
                         unknown.append((full, source))
             except Exception:
                 _log(traceback.format_exc())
+        return items, unknown
+
+    def _pick_unknown(self, queue, on_done=None):
+        """逐个弹出文件夹选择窗口；中途取消就停止追问。"""
+        queue = list(queue)
+        state = {"first": True}
+
+        def step(subject=None):
+            if not state["first"] and not subject:
+                if on_done:
+                    on_done()
+                return          # 老师按了取消，不再追问下一个
+            state["first"] = False
+            while queue:
+                nxt, src_origin = queue.pop(0)
+                if not os.path.exists(nxt):
+                    continue
+                try:
+                    size = os.path.getsize(nxt)
+                except OSError:
+                    size = 0
+                self.open_picker(
+                    nxt, size, src_origin,
+                    config.file_kind(os.path.basename(nxt)),
+                    on_done=step)
+                return
+            if on_done:
+                on_done()
+
+        step()
+
+    def check_now(self):
+        if self.cfg.get("paused"):
+            self._paused_bubble()
+            return
+        items, unknown = self._scan_pending()
         if not items and not unknown:
-            self._show({
-                "title": "文件夹很整洁",
-                "body": ["没有发现需要归档的文件。"],
-                "hint": "把 U 盘里的文件复制到桌面，或下载新文件，我会立刻提醒您",
-                "buttons": [{"id": "dismiss", "text": "好的", "kind": "primary"}],
-                "accent": "#2F855A",
-            }, duration=10)
+            self._tidy_bubble()
             return
         buttons = []
         if items:
@@ -725,45 +945,28 @@ class App:
             "accent": "#B7791F",
         }
 
-        def pick_unknown(queue, on_done=None):
-            queue = list(queue)
-            state = {"first": True}
-
-            def step(subject=None):
-                if not state["first"] and not subject:
-                    if on_done:
-                        on_done()
-                    return          # 老师按了取消，不再追问下一个
-                state["first"] = False
-                while queue:
-                    nxt, src_origin = queue.pop(0)
-                    if not os.path.exists(nxt):
-                        continue
-                    try:
-                        size = os.path.getsize(nxt)
-                    except OSError:
-                        size = 0
-                    self.open_picker(
-                        nxt, size, src_origin,
-                        config.file_kind(os.path.basename(nxt)),
-                        on_done=step)
-                    return
-                if on_done:
-                    on_done()
-
-            step()
-
         def action(aid, win):
             if aid == "archive":
                 win.begin_close()
                 # 认得出的先批量归档，认不出的接着逐个问
-                self._spawn(self._archive_all, items, unknown, pick_unknown)
+                self._spawn(self._archive_all, items, unknown, self._pick_unknown)
             elif aid == "pick":
                 win.begin_close()
-                self._ui(lambda: pick_unknown(unknown))
+                self._ui(lambda: self._pick_unknown(unknown))
 
         self._show(self._archive_spec(spec),
                    duration=self._archive_duration(20), on_action=action)
+
+    def archive_now(self):
+        """托盘「一键归档未归档文件」：认出科目的直接归档，认不出的再问。"""
+        if self.cfg.get("paused"):
+            self._paused_bubble()
+            return
+        items, unknown = self._scan_pending()
+        if not items and not unknown:
+            self._tidy_bubble()
+            return
+        self._spawn(self._archive_all, items, unknown, self._pick_unknown)
 
     def _archive_all(self, items, unknown=None, then_pick=None):
         done = 0
@@ -792,7 +995,10 @@ class App:
         self._archive_summary(done, fail)
 
     def _archive_summary(self, done, fail):
-        body = ["成功归档 %d 个文件" % done]
+        if done:
+            body = ["成功归档 %d 个文件" % done]
+        else:
+            body = ["没有可以自动归档的文件"]
         if fail:
             body.append("有 %d 个没能移动" % fail)
         self._show({

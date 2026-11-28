@@ -1,0 +1,197 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 classDesktopManager contributors
+
+"""内置更新：检查 GitHub Releases、下载新版本并覆盖旧 exe。
+
+只依赖标准库；网络失败一律静默，不打扰老师。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import urllib.request
+
+from . import paths
+
+REPO = "olykin/classDesktopManager"
+API_RELEASES = "https://api.github.com/repos/%s/releases" % REPO
+LATEST_PAGE = "https://github.com/%s/releases/latest" % REPO
+RELEASE_PAGE = "https://github.com/%s/releases" % REPO
+EXE_NAME = "classDesktopManager.exe"
+
+_UA = "classDesktopManager-updater/1.0"
+_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+
+def version_tuple(text):
+    """把 'v1.8.1' / '1.8.1.0' 变成可比较的整数元组。"""
+    s = str(text or "").strip().lstrip("vV")
+    m = _TAG_RE.match("v" + s)
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.groups())
+
+
+def is_newer(latest, current):
+    a = version_tuple(latest)
+    b = version_tuple(current)
+    return bool(a and b and a > b)
+
+
+def _get_json(url, timeout=10):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": _UA,
+        "Accept": "application/vnd.github+json",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fetch_latest_web(timeout=10):
+    """API 被限流时的兜底：从 releases/latest 的重定向地址读出 tag。"""
+    try:
+        req = urllib.request.Request(LATEST_PAGE, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final = resp.geturl()
+    except Exception:
+        return None
+    m = re.search(r"/tag/(v\d+\.\d+\.\d+)$", final or "")
+    if not m:
+        return None
+    tag = m.group(1)
+    return {
+        "version": tag[1:],
+        "tag": tag,
+        "name": tag,
+        "page": final,
+        "notes": "",
+        "asset_url": ("https://github.com/%s/releases/download/%s/%s"
+                      % (REPO, tag, EXE_NAME)),
+        "size": 0,
+    }
+
+
+def fetch_latest(timeout=10):
+    """返回最新的正式版信息 dict；没有可用版本时返回 None。"""
+    try:
+        data = _get_json(API_RELEASES + "?per_page=30", timeout=timeout)
+    except Exception:
+        return _fetch_latest_web(timeout)
+    if not isinstance(data, list):
+        return _fetch_latest_web(timeout)
+    best = None
+    for rel in data:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "")
+        if not _TAG_RE.match(tag):
+            continue  # 插件 release（1.0.0.0）没有 v 前缀，跳过
+        ver = version_tuple(tag)
+        if not ver:
+            continue
+        asset_url = ""
+        size = 0
+        for asset in rel.get("assets") or []:
+            if asset.get("name") == EXE_NAME:
+                asset_url = asset.get("browser_download_url") or ""
+                size = int(asset.get("size") or 0)
+                break
+        info = {
+            "version": tag.lstrip("vV"),
+            "tag": tag,
+            "name": rel.get("name") or tag,
+            "page": rel.get("html_url") or RELEASE_PAGE,
+            "notes": rel.get("body") or "",
+            "asset_url": asset_url,
+            "size": size,
+        }
+        if best is None or ver > version_tuple(best["tag"]):
+            best = info
+    return best
+
+
+def download(url, dest, timeout=120):
+    """下载到 dest（先写 .part），成功后改名。返回 (ok, 错误信息)。"""
+    tmp = dest + ".part"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp, \
+                open(tmp, "wb") as f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+        if os.path.getsize(tmp) < 1024 * 1024:
+            raise OSError("下载的文件太小，可能不是安装包")
+        os.replace(tmp, dest)
+        return True, ""
+    except Exception as e:  # noqa: BLE001
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return False, str(e)
+
+
+def can_self_update():
+    return paths.is_frozen()
+
+
+def apply_update(new_exe, target_exe, restart=True):
+    """写一个等待旧进程退出的批处理，替换 exe 后重新启动。
+
+    返回 True 表示已经拉起替换脚本；调用方应立刻退出程序。
+    """
+    if not (os.path.isfile(new_exe) and os.path.isfile(target_exe)):
+        return False
+    script = os.path.join(tempfile.gettempdir(), "_cdm_apply_update.cmd")
+    lines = [
+        "@echo off",
+        "setlocal",
+        "set SRC=%s" % new_exe,
+        "set DST=%s" % target_exe,
+        "set N=0",
+        ":wait",
+        "2>nul (move /y \"%SRC%\" \"%DST%\") && goto done",
+        "set /a N+=1",
+        "if %N% GEQ 120 goto fail",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto wait",
+        ":done",
+        ("start \"\" \"%DST%\"" if restart else "rem updated"),
+        "goto clean",
+        ":fail",
+        "rem failed to replace",
+        ":clean",
+        "del \"%~f0\"",
+    ]
+    try:
+        with open(script, "w", encoding="gbk") as f:
+            f.write("\r\n".join(lines) + "\r\n")
+    except Exception:
+        return False
+    try:
+        flags = 0
+        if hasattr(subprocess, "DETACHED_PROCESS"):
+            flags = (subprocess.DETACHED_PROCESS
+                     | subprocess.CREATE_NEW_PROCESS_GROUP)
+        subprocess.Popen(["cmd", "/c", script], close_fds=True,
+                         creationflags=flags, shell=False)
+        return True
+    except Exception:
+        return False
+
+
+def download_dir():
+    d = os.path.join(tempfile.gettempdir(), "classDesktopManager-update")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        return tempfile.gettempdir()
+    return d

@@ -23,6 +23,8 @@ CORNERS = [("br", "右下角（推荐）"), ("bl", "左下角"),
            ("tr", "右上角"), ("tl", "左上角")]
 
 MODES = [("smart", "智能"), ("usb", "仅 U 盘"), ("all", "所有新文件")]
+CI_PLUGIN_PAGE = ("https://github.com/olykin/classDesktopManager/"
+                  "releases/tag/1.0.0.0")
 
 
 class FlatButton(tk.Button):
@@ -136,6 +138,14 @@ class SettingsWindow:
                  wraplength=px(540)).pack(anchor="w", padx=px(14),
                                            pady=(0, px(6)))
 
+        self.v_update = self._var("update_notify")
+        self._check(c1, "自动检查更新（有新版本时提醒我）", self.v_update)
+        urow = tk.Frame(c1, bg=CARD)
+        urow.pack(fill="x", padx=px(14), pady=(0, px(12)))
+        tk.Label(urow, text="当前版本 v%s" % paths.APP_VERSION,
+                 bg=CARD, fg=MUTED, font=_font(9), anchor="w").pack(side="left")
+        FlatButton(urow, "检查更新", self._check_updates).pack(side="right")
+
         c2 = self._card(wrap, "提醒方式")
         row = tk.Frame(c2, bg=CARD)
         row.pack(fill="x", padx=px(14), pady=(px(2), px(6)))
@@ -204,8 +214,14 @@ class SettingsWindow:
         # ---- ClassIsland 课程联动
         c_ci = self._card(wrap, "ClassIsland 课程联动")
         self.v_lesson = self._var("classisland_enabled")
-        self._check(c_ci, "按 ClassIsland 当前课程建议归档科目（默认关闭）",
-                    self.v_lesson)
+        ci_head = tk.Frame(c_ci, bg=CARD)
+        ci_head.pack(fill="x", padx=px(14), pady=(0, px(2)))
+        self._check(ci_head, "按 ClassIsland 当前课程建议归档科目",
+                    self.v_lesson, side="left")
+        link = tk.Label(ci_head, text="点击下载插件", bg=CARD, fg=ACCENT,
+                        font=_font(9, True), cursor="hand2", underline=1)
+        link.pack(side="left", padx=(px(2), 0), pady=(0, px(4)))
+        link.bind("<Button-1>", lambda e: self.app.open_url(CI_PLUGIN_PAGE))
         self.v_lesson_auto = self._var("classisland_auto")
         self._check(c_ci, "上课时直接归档到对应科目文件夹，不再弹气泡",
                     self.v_lesson_auto)
@@ -345,6 +361,9 @@ class SettingsWindow:
         self._refresh_dl_label()
 
     # ------------------------------------------------- ClassIsland 联动
+    def _check_updates(self):
+        self.app.check_updates(True)
+
     def _refresh_ci_label(self):
         try:
             text = lesson.describe()
@@ -507,6 +526,7 @@ class SettingsWindow:
         self.cfg["downloads_path"] = ""
         self.v_lesson.set(False)
         self.v_lesson_auto.set(False)
+        self.v_update.set(True)
         self._refresh_ci_label()
         self._refresh_dl_label()
         for k, _l in config.AUTO_KIND_CHOICES:
@@ -535,6 +555,7 @@ class SettingsWindow:
         cfg["downloads_path"] = str(self.cfg.get("downloads_path") or "").strip()
         cfg["classisland_enabled"] = bool(self.v_lesson.get())
         cfg["classisland_auto"] = bool(self.v_lesson_auto.get())
+        cfg["update_notify"] = bool(self.v_update.get())
         cfg["subjects"] = self.cfg.get("subjects", [])
         cfg["first_run"] = False
         ok, err = config.save(cfg)
