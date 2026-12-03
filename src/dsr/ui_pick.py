@@ -62,7 +62,11 @@ class FolderPicker:
         self._build()
         _center(self.win, W, H, bias=4)
         self.set_file(path, size, origin, kind, on_done)
-        self.win.bind("<MouseWheel>", lambda e: self.scroll.on_wheel(e))
+        # 滚轮/触控拖动都在窗口级接管：列表和它旁边的空白都能滚
+        self.win.bind("<MouseWheel>", self._on_wheel, add="+")
+        self.lst.bind("<Button-1>", self._drag_start, add="+")
+        self.lst.bind("<B1-Motion>", self._drag_move, add="+")
+        self.lst.bind("<ButtonRelease-1>", self._drag_end, add="+")
         self.win.bind("<Escape>", lambda e: self._cancel())
         self.win.bind("<Return>", lambda e: self._confirm())
 
@@ -297,6 +301,37 @@ class FolderPicker:
         self.on_done = None
         if cb:
             cb(name)
+
+    def _on_wheel(self, ev):
+        try:
+            step = int(-ev.delta / 120) or (-1 if ev.delta > 0 else 1)
+            self.lst.yview_scroll(step * 3, "units")
+        except Exception:
+            pass
+
+    def _drag_start(self, ev):
+        self._drag_y = ev.y_root
+        self._drag_top = self.lst.yview()[0]
+
+    def _drag_move(self, ev):
+        y0 = getattr(self, "_drag_y", None)
+        if y0 is None:
+            # 连点太快时 Tk 会把它当双击，<Button-1> 就不触发了，这里补一次起点
+            self._drag_y = ev.y_root
+            self._drag_top = self.lst.yview()[0]
+            return
+        dy = ev.y_root - y0
+        if abs(dy) < px(8):
+            return
+        n = self.lst.size()
+        h = max(1, self.lst.winfo_height())
+        if n <= 1 or h <= 1:
+            return
+        frac = (getattr(self, "_drag_top", 0.0) - dy / float(h))
+        self.lst.yview_moveto(max(0.0, min(1.0, frac)))
+
+    def _drag_end(self, _ev=None):
+        self._drag_y = None
 
     def _cancel(self):
         self.hide()

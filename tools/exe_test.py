@@ -88,6 +88,22 @@ def find_win(cls, pid=0):
 
 
 
+def _restore_cfg():
+    """把备份的真实配置放回去（被清空的测试配置不要留在老师机器上）。"""
+    ad = paths.appdata_dir()
+    if not os.path.isdir(ad):
+        return
+    for f in ("config.json", "history.json"):
+        p = os.path.join(ad, f)
+        bak = p + ".exetest.bak"
+        if os.path.isfile(bak):
+            try:
+                shutil.copy2(bak, p)
+                os.remove(bak)
+            except Exception:
+                pass
+
+
 def main():
     kill_prev()
     if not os.path.isfile(EXE):
@@ -98,17 +114,25 @@ def main():
     shutil.rmtree(DESK, ignore_errors=True)
     os.makedirs(os.path.join(DESK, "数学"), exist_ok=True)
 
-    # 清空配置/日志，准备一份指向临时桌面的配置
+    # 备份并清空配置/日志，准备一份指向临时桌面的配置。
+    # 注意：这里动的是老师真实使用的 %APPDATA%\classDesktopManager，
+    # 所以必须先备份，测完（_restore_cfg）原样放回去。
     ad = paths.appdata_dir()
     os.makedirs(ad, exist_ok=True)
     for f in ("config.json", "history.json", "app.log"):
         p = os.path.join(ad, f)
+        bak = p + ".exetest.bak"
         if os.path.isfile(p):
+            shutil.copy2(p, bak)
             os.remove(p)
+        elif os.path.isfile(bak):
+            os.remove(bak)
     cfg = config.load()
     cfg.update({"desktop_path": DESK, "first_run": False, "autostart": False,
                 "sound": False, "start_minimized": True, "detect_mode": "all",
-                "watch_interval": 0.5, "duration": 25, "paused": False})
+                "watch_interval": 0.5, "duration": 25, "paused": False,
+                # 没有这行，exe 会当成首次启动去弹三页引导，托盘永远不出现
+                "oobe_done": True})
     cfg["subjects"] = [config.normalize_subject(n) for n in ("数学", "英语")]
     config.save(cfg)
 
@@ -244,6 +268,7 @@ def main():
         proc.kill()
     time.sleep(1.0)
     check("exe 已退出", proc.poll() is not None)
+    _restore_cfg()
     print("\n---- app.log ----\n%s" % log, flush=True)
     print("结果：", "全部通过" if ok else "有失败项", flush=True)
     return 0 if ok else 1

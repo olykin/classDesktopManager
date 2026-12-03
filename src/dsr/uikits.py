@@ -134,6 +134,8 @@ class AnimButton(tk.Canvas):
             return
         self._press = False
         self._tween(self._active if self._hover else self._base)
+        if scroll_gesture_active():      # 这一下是在滑页面，不算点击
+            return
         if self._cmd:
             self.after(10, self._cmd)
 
@@ -201,13 +203,27 @@ class Switch(tk.Canvas):
         self._command = command
         self._pos = 1.0 if variable.get() else 0.0
         self._anim = None
-        self.bind("<Button-1>", self._toggle)
+        self._pressed = False
+        # 在抬起时才切换：这样「按住往上一滑」是滚页面，而不是顺手把开关拨了
+        self.bind("<Button-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
         variable.trace_add("write", lambda *a: self._sync())
         self._draw()
 
     def _sync(self):
         target = 1.0 if self.var.get() else 0.0
         self._tween(target)
+
+    def _on_press(self, _e=None):
+        self._pressed = True
+
+    def _on_release(self, _e=None):
+        if not self._pressed:
+            return
+        self._pressed = False
+        if scroll_gesture_active():
+            return
+        self._toggle()
 
     def _toggle(self, _e=None):
         self.var.set(not self.var.get())
@@ -270,9 +286,11 @@ class CheckRow(tk.Frame):
             self._note = tk.Label(wrap, text=note, bg=bg, fg=SUB,
                                   font=_font(8), anchor="w", justify="left")
             self._note.pack(anchor="w", pady=(px(1), 0))
+        self._pressed = False
         for w in (self, self._box, wrap, self._lbl) + (
                 (self._note,) if self._note else ()):
-            w.bind("<Button-1>", self._toggle)
+            w.bind("<Button-1>", self._on_press)
+            w.bind("<ButtonRelease-1>", self._on_release)
             try:
                 w.bind("<Enter>", self._enter)
                 w.bind("<Leave>", self._leave)
@@ -280,6 +298,17 @@ class CheckRow(tk.Frame):
                 pass
         variable.trace_add("write", lambda *a: self._draw())
         self._draw()
+
+    def _on_press(self, _e=None):
+        self._pressed = True
+
+    def _on_release(self, _e=None):
+        if not self._pressed:
+            return
+        self._pressed = False
+        if scroll_gesture_active():
+            return
+        self._toggle()
 
     def _toggle(self, _e=None):
         self.var.set(not self.var.get())
@@ -335,7 +364,8 @@ class Segmented(tk.Canvas):
         self._offset = 0.0
         self._target = 0
         self._anim = None
-        self.bind("<Button-1>", self._click)
+        # 抬起时再选中：滑动页面经过分段选择器时不会顺手改掉选项
+        self.bind("<ButtonRelease-1>", self._click)
         variable.trace_add("write", lambda *a: self._sync())
         self._sync(animate=False)
         self._draw()
@@ -379,6 +409,8 @@ class Segmented(tk.Canvas):
         self._anim = self.after(16, tick)
 
     def _click(self, e):
+        if scroll_gesture_active():
+            return
         for val, x1, x2 in self._rects:
             if x1 <= e.x <= x2:
                 if self.var.get() != val:
@@ -423,6 +455,8 @@ class Slider(tk.Canvas):
         self.lo, self.hi, self.step = lo, hi, step
         self._command = command
         self._drag = False
+        # 滑块自己负责拖动，告诉自己所在的滚动区别抢手势
+        self._cdm_no_scroll = True
         self.bind("<Button-1>", self._down)
         self.bind("<B1-Motion>", self._move)
         self.bind("<ButtonRelease-1>", self._up)
@@ -470,8 +504,69 @@ class Slider(tk.Canvas):
                          fill="#FFFFFF", outline=BRAND, width=max(2, px(2)))
 
 
+# ---------------------------------------------------------------- 触摸滚动
+# 内容控件整个盖在 canvas 上面，只给 canvas 绑事件在真实界面上永远收不到
+# （点到的都是 Label / Frame 这些子控件）。所以手势统一在窗口（toplevel）
+# 上跟踪，再按坐标分派给指针下面的那个 ScrollArea。控件用
+# scroll_gesture_active() 区分「这一下是滑动」还是「点一下」，滑动时不再
+# 触发开关/按钮，避免翻页时误改设置。
+_SCROLLING = {"active": False}
+
+
+def scroll_gesture_active():
+    """当前是否正在用拖动滚动页面（供可点控件在释放时判断）。"""
+    return bool(_SCROLLING["active"])
+
+
+def _scroll_areas(ev):
+    try:
+        top = ev.widget.winfo_toplevel()
+    except Exception:
+        return ()
+    return tuple(getattr(top, "_cdm_scroll_areas", ()) or ())
+
+
+def _area_at(ev):
+    for area in reversed(_scroll_areas(ev)):
+        try:
+            if area.contains_pointer(ev):
+                return area
+        except Exception:
+            continue
+    return None
+
+
+def _on_wheel(ev):
+    area = _area_at(ev)
+    if area is not None:
+        area.handle_wheel(ev)
+
+
+def _on_press(ev):
+    area = _area_at(ev)
+    if area is not None:
+        area.handle_press(ev)
+
+
+def _on_motion(ev):
+    for area in reversed(_scroll_areas(ev)):
+        if area.gesture_origin is not None:
+            area.handle_motion(ev)
+            return
+
+
+def _on_release(ev):
+    for area in reversed(_scroll_areas(ev)):
+        if area.gesture_origin is not None:
+            area.handle_release(ev)
+            return
+
+
 class ScrollArea(tk.Frame):
-    """可触控滚动的区域：鼠标滚轮 + 按住拖动。"""
+    """可触控滚动的区域：鼠标滚轮 + 按住拖动（覆盖到内部所有控件）。"""
+
+    #: 手指/鼠标移动超过这个距离才算「滑动」，否则仍按点击处理
+    DRAG_SLOP = 8
 
     def __init__(self, master, bg=BG):
         super().__init__(master, bg=bg)
@@ -483,19 +578,48 @@ class ScrollArea(tk.Frame):
                                               anchor="nw")
         self.body.bind("<Configure>", self._on_body)
         self.canvas.bind("<Configure>", self._on_canvas)
-        self.canvas.bind("<MouseWheel>", self._wheel)
-        self.canvas.bind("<Button-1>", self._drag_start)
-        self.canvas.bind("<B1-Motion>", self._drag_move)
-        self.canvas.bind("<ButtonRelease-1>", self._drag_end)
-        self._drag = None
+        self.gesture_origin = None      # (x_root, y_root, canvasy)
+        self._scrolling = False
+        self._wheel_acc = 0.0
         self._top = 0
         self._max = 0
         self._thumb = self.canvas.create_rectangle(0, 0, 0, 0,
                                                    fill="#C9D6E8", outline="")
         self.canvas.tag_raise(self._thumb)
+        self._bind_window()
 
+    # -------------------------------------------------- 窗口级手势分派
+    def _bind_window(self):
+        top = self.winfo_toplevel()
+        areas = getattr(top, "_cdm_scroll_areas", None)
+        if areas is None:
+            areas = []
+            top._cdm_scroll_areas = areas
+        if self not in areas:
+            areas.append(self)
+        if not getattr(top, "_cdm_scroll_bound", False):
+            top._cdm_scroll_bound = True
+            top.bind("<MouseWheel>", _on_wheel, add="+")
+            top.bind("<Button-1>", _on_press, add="+")
+            top.bind("<B1-Motion>", _on_motion, add="+")
+            top.bind("<ButtonRelease-1>", _on_release, add="+")
+
+    def contains_pointer(self, ev):
+        try:
+            if not self.winfo_ismapped():
+                return False
+            x, y = ev.x_root, ev.y_root
+            x0, y0 = self.winfo_rootx(), self.winfo_rooty()
+            return (x0 <= x < x0 + self.winfo_width()
+                    and y0 <= y < y0 + self.winfo_height())
+        except Exception:
+            return False
+
+    # -------------------------------------------------- 滚动实现
     def _on_body(self, _e=None):
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self.canvas.configure(scrollregion=(0, 0,
+                                            self.body.winfo_reqwidth(),
+                                            self.body.winfo_reqheight()))
         self._max = max(0, self.body.winfo_reqheight()
                         - self.canvas.winfo_height())
         self._update_thumb()
@@ -504,9 +628,64 @@ class ScrollArea(tk.Frame):
         self.canvas.itemconfigure(self._win, width=e.width)
         self._on_body()
 
-    def _wheel(self, e):
-        self.canvas.yview_scroll(int(-1 * (e.delta / 120)) * 3, "units")
+    def handle_wheel(self, ev):
+        try:
+            delta = float(ev.delta)
+        except Exception:
+            return
+        # 触控板一次只有几十，先攒够一格再滚，滚轮则一格 = 3 行
+        self._wheel_acc += (-delta / 120.0) * 3.0
+        step = int(self._wheel_acc)
+        if not step:
+            return
+        self._wheel_acc -= step
+        self.canvas.yview_scroll(step, "units")
         self._update_thumb()
+
+    def handle_press(self, ev):
+        if getattr(ev.widget, "_cdm_no_scroll", False):
+            return
+        # 自带拖动语义的输入控件交给它们自己处理（选文字、选行）
+        if isinstance(ev.widget, (tk.Entry, tk.Text, tk.Spinbox, tk.Listbox)):
+            return
+        self.gesture_origin = (ev.x_root, ev.y_root,
+                               self.canvas.canvasy(0))
+        self._scrolling = False
+        _SCROLLING["active"] = False
+
+    def handle_motion(self, ev):
+        if self.gesture_origin is None:
+            return
+        x0, y0, top = self.gesture_origin
+        dx = ev.x_root - x0
+        dy = ev.y_root - y0
+        if not self._scrolling:
+            if abs(dy) < px(self.DRAG_SLOP) or abs(dy) <= abs(dx):
+                return
+            self._scrolling = True
+            _SCROLLING["active"] = True
+            try:
+                self.canvas.configure(cursor="fleur")
+            except Exception:
+                pass
+        # yview_moveto 的比例是相对整个内容高度，不是相对可滚动的余量，
+        # 所以这里用内容高度做分母，再按余量夹住，拖多少就走多少
+        content = float(max(1, self.body.winfo_reqheight()))
+        max_off = max(0.0, content - self.canvas.winfo_height())
+        if max_off <= 0:
+            return
+        y = max(0.0, min(max_off, top - dy))
+        self.canvas.yview_moveto(y / content)
+        self._update_thumb()
+
+    def handle_release(self, _ev=None):
+        self.gesture_origin = None
+        self._scrolling = False
+        _SCROLLING["active"] = False
+        try:
+            self.canvas.configure(cursor="")
+        except Exception:
+            pass
 
     def _update_thumb(self):
         try:
@@ -524,25 +703,6 @@ class ScrollArea(tk.Frame):
             self.canvas.tag_raise(self._thumb)
         except Exception:
             pass
-
-    def _drag_start(self, e):
-        self._drag = (e.y, self.canvas.canvasy(0))
-        self.canvas.configure(cursor="fleur")
-
-    def _drag_move(self, e):
-        if not self._drag:
-            return
-        dy = e.y - self._drag[0]
-        y = self._drag[1] - dy
-        self._max = max(0, self.body.winfo_reqheight()
-                        - self.canvas.winfo_height())
-        if self._max > 0:
-            self.canvas.yview_moveto(max(0.0, min(1.0, y / float(self._max))))
-            self._update_thumb()
-
-    def _drag_end(self, _e):
-        self._drag = None
-        self.canvas.configure(cursor="")
 
     def to_top(self):
         self.canvas.yview_moveto(0)
@@ -615,8 +775,21 @@ class NavItem(tk.Canvas):
         self._hover = False
         self.bind("<Enter>", lambda e: self._set_hover(True))
         self.bind("<Leave>", lambda e: self._set_hover(False))
-        self.bind("<Button-1>", lambda e: self._cmd())
+        self.bind("<Button-1>", lambda e: self._on_press())
+        self.bind("<ButtonRelease-1>", lambda e: self._on_release())
+        self._pressed = False
         self._draw()
+
+    def _on_press(self):
+        self._pressed = True
+
+    def _on_release(self):
+        if not self._pressed:
+            return
+        self._pressed = False
+        if scroll_gesture_active():
+            return
+        self._cmd()
 
     def set_active(self, flag):
         self._active = bool(flag)

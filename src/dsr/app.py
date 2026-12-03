@@ -15,13 +15,12 @@ from __future__ import annotations
 
 import os
 import queue
-import shutil
 import sys
 import threading
 import time
 import traceback
 
-from . import config, lesson, paths, update, usbscan, winapi
+from . import config, fsmove, lesson, paths, update, usbscan, winapi
 from .bubble import BubbleManager
 from .desktopwatch import DesktopWatcher
 from .tray import TrayIcon
@@ -720,10 +719,17 @@ class App:
                     else (self.cfg.get("duration") or 14))
         self._play_sound()
 
+        def wrapped(aid, win):
+            # 气泡动作是异步走 Win32 窗口消息过来的，出错不会冒泡到屏幕，
+            # 先落一行日志，方便离线排查「点了没反应」
+            _log("气泡动作：%s" % aid)
+            if on_action is not None:
+                on_action(aid, win)
+
         def do():
             try:
                 self.bubbles.show(spec, corner=corner, duration=dur,
-                                  on_action=on_action)
+                                  on_action=wrapped if on_action else None)
             except Exception:
                 _log(traceback.format_exc())
 
@@ -878,14 +884,16 @@ class App:
         try:
             os.makedirs(dst_dir, exist_ok=True)
             target = self._unique_target(dst_dir, os.path.basename(src))
-            shutil.move(src, target)
+            fsmove.move(src, target, log=_log)
         except Exception as e:  # noqa: BLE001
             _log("移动失败：%r" % (e,))
+            busy = isinstance(e, fsmove.MoveError) and "占用" in str(e)
             self._show({
                 "title": "没能移过去",
                 "body": ["《%s》" % config.short_name(os.path.basename(src)),
                          "目标：%s" % subject, "原因：%s" % e],
-                "hint": "可以手动拖进对应文件夹",
+                "hint": ("文件还开着，关掉后再点一次就好" if busy
+                         else "可以手动拖进对应文件夹"),
                 "buttons": [
                     {"id": "open", "text": "打开桌面", "kind": "primary"},
                     {"id": "dismiss", "text": "知道了", "kind": "ghost"},
@@ -1061,7 +1069,7 @@ class App:
                 dst_dir = os.path.join(self.desktop, subject)
                 os.makedirs(dst_dir, exist_ok=True)
                 target = self._unique_target(dst_dir, name)
-                shutil.move(full, target)
+                fsmove.move(full, target, log=_log)
                 config.append_history(name, subject)
                 done += 1
             except Exception as e:  # noqa: BLE001

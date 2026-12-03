@@ -136,7 +136,6 @@ DEFAULTS = {
     "force_archive": False,         # 强制归档：去掉「稍后处理」和关闭键
     "update_notify": True,          # 有新版本时提醒（关闭后永不检查更新）
     "oobe_done": False,
-    "show_character": True,          # 主界面左侧是否显示人物立绘             # 首次启动引导是否已完成
     "desktop_shortcut": True,       # OOBE 里选择的桌面快捷方式
     "update_source": "github",      # 更新源：github / gitproxy
     "auto_clean_days": 0,           # 自动删除已归档文件的保留天数（0=不删除）

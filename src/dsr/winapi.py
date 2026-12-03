@@ -696,6 +696,44 @@ def build_launch_command(extra_args="--tray"):
     return '"%s" "%s" %s' % (pyw, script, extra_args)
 
 
+# ------------------------------------------------------------- 文件属性
+FILE_ATTRIBUTE_HIDDEN = 0x00000002
+_INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+try:
+    _bind(kernel32.GetFileAttributesW, [wintypes.LPCWSTR], wintypes.DWORD)
+    _bind(kernel32.SetFileAttributesW, [wintypes.LPCWSTR, wintypes.DWORD],
+          wintypes.BOOL)
+except Exception:                                   # pragma: no cover
+    pass
+
+
+def file_attributes(path):
+    """读文件属性；文件不存在或读不到时返回 None。"""
+    try:
+        attrs = int(kernel32.GetFileAttributesW(str(path)))
+    except Exception:
+        return None
+    if attrs == _INVALID_FILE_ATTRIBUTES:
+        return None
+    return attrs
+
+
+def set_hidden(path, hidden=True):
+    """设置/清除隐藏属性。返回是否成功。"""
+    attrs = file_attributes(path)
+    if attrs is None:
+        return False
+    new = (attrs | FILE_ATTRIBUTE_HIDDEN) if hidden else \
+        (attrs & ~FILE_ATTRIBUTE_HIDDEN)
+    if new == attrs:
+        return True
+    try:
+        return bool(kernel32.SetFileAttributesW(str(path), new))
+    except Exception:
+        return False
+
+
 # --------------------------------------------------------------- 单实例
 _MUTEX_NAME = "Local\\classDesktopManager.SingleInstance.v1"
 _mutex_handle = None

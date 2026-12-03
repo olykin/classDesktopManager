@@ -27,5 +27,6 @@ classisland-plugin/bin/
 classisland-plugin/obj/
 classisland-plugin/cipx/
 
-# 发布产物：只上传到 GitHub Release，不进仓库
+# 打包产物（exe 走 Release，不进仓库）
 dist/
+build/

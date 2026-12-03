@@ -216,57 +216,23 @@ class MainWindow:
                       fill="#FFFFFF", font=_font(15, True))
         self.lbl_side_state = c.create_text(px(30), px(60), text="", anchor="w",
                                             fill="#C9D8F2", font=_font(8))
-        # 状态胶囊
-        round_rect(c, px(24), px(84), px(196), px(126), px(21),
-                   fill="#2A4780", outline="")
-        self.dot = c.create_oval(px(38), px(99), px(48), px(109),
-                                 fill="#5AD1A0", outline="")
-        self.txt_state = c.create_text(px(58), px(104), text="正在守护",
-                                       anchor="w", fill="#FFFFFF",
-                                       font=_font(9, True))
 
         # 统计
         self.stat_items = []
         labels = [("科目", "stat_subjects"), ("今日归档", "stat_today"),
                   ("待整理", "stat_pending")]
-        y = px(160)
+        y = px(150)
         for i, (name, _k) in enumerate(labels):
             self.stat_items.append(c.create_text(
                 px(30), y + px(6), text="0", anchor="w", fill="#FFFFFF",
                 font=_font(18, True)))
             c.create_text(px(30), y + px(34), text=name, anchor="w",
                           fill="#A9BFE4", font=_font(8))
-            y += px(66)
+            y += px(112)
 
-        # 人物
-        if self.app.cfg.get("show_character", True):
-            self._ensure_art()
         c.create_text(px(30), HEIGHT - px(26), text="v%s · GPL-3.0" %
                       paths.APP_VERSION, anchor="w", fill="#8FA6CC",
                       font=_font(8))
-
-    def _ensure_art(self):
-        """按需加载侧栏立绘：关掉开关时连图片都不读，省内存。"""
-        if getattr(self, "_art_item", None):
-            return
-        try:
-            from PIL import Image, ImageTk
-            cid = self.app.cfg.get("character") or "teacher_f"
-            files = paths.character_files(cid) or []
-            path = files[0] if files else ""
-            if not (path and os.path.isfile(path)):
-                return
-            im = Image.open(path).convert("RGBA")
-            th = px(232)
-            ratio = th / float(im.height)
-            im = im.resize((max(1, int(im.width * ratio)), th),
-                           Image.LANCZOS)
-            photo = ImageTk.PhotoImage(im)
-            self._photos.append(photo)
-            self._art_item = self.side.create_image(
-                SIDEBAR / 2.0, HEIGHT + px(2), anchor="s", image=photo)
-        except Exception:
-            pass
 
     # ------------------------------------------------------------ 刷新
     def refresh(self):
@@ -276,12 +242,6 @@ class MainWindow:
         cfg = app.cfg
         paused = bool(cfg.get("paused"))
         self.lbl_date.configure(text=time.strftime("%Y 年 %m 月 %d 日  %H:%M"))
-        show_art = bool(cfg.get("show_character", True))
-        if show_art:
-            self._ensure_art()
-        if getattr(self, "_art_item", None):
-            self.side.itemconfigure(
-                self._art_item, state="normal" if show_art else "hidden")
         mode = cfg.get("detect_mode", "smart")
         names = config.subject_names(cfg)
         hist = config.load_history()
@@ -295,10 +255,6 @@ class MainWindow:
                 continue
         pending = self._pending_count()
 
-        self.side.itemconfigure(self.txt_state,
-                               text="已暂停提醒" if paused else "正在守护")
-        self.side.itemconfigure(self.dot,
-                               fill="#F4C063" if paused else "#5AD1A0")
         self.side.itemconfigure(self.lbl_side_state,
                                text="暂停中 · 随时可以继续" if paused
                                else "后台监视中 · 新文件会提醒")
