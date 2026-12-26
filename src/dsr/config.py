@@ -445,26 +445,54 @@ def _tokens(name):
     return set(x for x in out if x)
 
 
+def _load_history_unlocked():
+    """读取历史（调用方必须已持有 _LOCK）。文件不存在或损坏时返回空列表。"""
+    p = paths.history_path()
+    if not os.path.isfile(p):
+        return []
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
 def load_history():
     with _LOCK:
-        p = paths.history_path()
-        if not os.path.isfile(p):
-            return []
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, list) else []
-        except Exception:
-            return []
+        return _load_history_unlocked()
 
 
-def append_history(name, subject, limit=300, ts=None):
+def _is_cleanup_tracked(rec):
+    """带 target 的记录是自动清理的追踪对象，不能因为条数上限被裁掉。"""
+    return isinstance(rec, dict) and bool(rec.get("target"))
+
+
+def append_history(name, subject, limit=300, ts=None, target=None, size=None, mtime=None):
+    """追加一条归档历史。
+
+    target / size / mtime 是自动清理时用来确认「这份文件确实是归档产物」的指纹；
+    只有三者都提供时才会写入（记录里没有 target 的旧记录永远不参与删除）。
+    裁剪到 limit 条时只淘汰不带 target 的旧记录，待清理记录不会被上限挤掉。
+    """
     with _LOCK:
-        hist = load_history()
-        hist.append({"name": name, "subject": subject,
-                     "ts": float(ts if ts is not None else time.time())})
-        if len(hist) > limit:
-            hist = hist[-limit:]
+        hist = _load_history_unlocked()
+        rec = {"name": name, "subject": subject,
+               "ts": float(ts if ts is not None else time.time())}
+        if target is not None and size is not None and mtime is not None:
+            rec["target"] = str(target)
+            rec["size"] = int(size)
+            rec["mtime"] = float(mtime)
+        hist.append(rec)
+        if limit and len(hist) > limit:
+            excess = len(hist) - limit
+            trimmed = []
+            for r in hist:
+                if excess > 0 and not _is_cleanup_tracked(r):
+                    excess -= 1
+                    continue
+                trimmed.append(r)
+            hist = trimmed
         try:
             _atomic_write_json(paths.history_path(), hist, indent=1)
         except Exception:  # noqa: BLE001
@@ -479,6 +507,20 @@ def rewrite_history(records):
             return True
         except Exception:
             return False
+
+
+def transaction_history(mutator):
+    """在一次持锁的「读-改-写」事务里更新 history.json。
+
+    mutator(records) 拿到当前记录列表，可原地修改（或整体替换 records[:]），返回值原样返回。
+    整个读改写期间持有历史锁，其他线程的 append_history / rewrite_history 会等事务结束后
+    再基于最新结果操作，不会丢失更新；写盘走临时文件 + os.replace 的原子替换。
+    """
+    with _LOCK:
+        records = _load_history_unlocked()
+        result = mutator(records)
+        _atomic_write_json(paths.history_path(), list(records), indent=1)
+        return result
 
 
 def keyword_hit(filename, cfg):

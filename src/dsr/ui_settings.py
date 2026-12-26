@@ -543,10 +543,14 @@ class SettingsWindow:
         self.app.cfg["auto_clean_days"] = days
         removed, failed = self.app.cleanup_history(force=True)
         self.app.cfg["auto_clean_days"] = old
+        info = getattr(self.app, "_last_cleanup", {}) or {}
+        skipped = info.get("skipped") or []
         messagebox.showinfo(
             "清理完成",
             "已把 %d 个超过 %d 天的归档文件放进回收站。" % (removed, days)
-            + ("\n有 %d 个文件没能删除。" % failed if failed else ""),
+            + ("\n有 %d 个文件没能删除。" % failed if failed else "")
+            + ("\n有 %d 个文件位于可能没有回收站的位置（U 盘/网络盘），"
+               "为避免被永久删除已跳过，文件没有动。" % len(skipped) if skipped else ""),
             parent=self.win)
         self._refresh_clean_label()
 

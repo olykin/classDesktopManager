@@ -858,6 +858,37 @@ FOF_ALLOWUNDO = 0x0040
 FOF_NOERRORUI = 0x0400
 
 
+class _SHQUERYRBINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD),
+                ("i64Size", ctypes.c_longlong),
+                ("i64NumItems", ctypes.c_longlong)]
+
+
+def can_recycle(path):
+    """该路径所在驱动器当前能否把文件放进回收站。
+
+    只有本机固定磁盘且系统报告该盘有回收站时才返回 True；
+    U 盘/移动硬盘/网络盘/光驱/关闭了回收站的盘一律返回 False，
+    因为对这些位置 FOF_ALLOWUNDO 可能被忽略而变成永久删除。
+    """
+    try:
+        drive = os.path.splitdrive(os.path.abspath(path))[0]
+        if not drive:
+            return False
+        kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetDriveTypeW.restype = wintypes.UINT
+        if kernel32.GetDriveTypeW(drive + "\\") != 3:   # DRIVE_FIXED
+            return False
+        info = _SHQUERYRBINFO()
+        info.cbSize = ctypes.sizeof(info)
+        shell32.SHQueryRecycleBinW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SHQUERYRBINFO)]
+        shell32.SHQueryRecycleBinW.restype = ctypes.c_long
+        hr = shell32.SHQueryRecycleBinW(drive + "\\", ctypes.byref(info))
+        return hr == 0
+    except Exception:
+        return False
+
+
 def recycle(paths):
     """把文件/文件夹放进回收站（可还原）。返回 (成功数, 失败数)。"""
     ok = fail = 0

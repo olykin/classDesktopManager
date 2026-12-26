@@ -352,9 +352,12 @@ class App:
             _log("归档失败：%s -> %s：%r" % (src, subject, e))
             return False, None, e, gone
         try:
-            # 历史里记录真正发布后的文件名（重名顺延时是「名字 (2).pdf」），
-            # 这样自动清理按历史去回收时指向的才是同一个文件。
-            config.append_history(os.path.basename(target), subject)
+            # 历史里记录真正发布后的完整路径 + 大小 + mtime；自动清理只认这三个指纹
+            # 全部吻合的文件，避免把同名但并非归档产物的原有文件删掉。
+            st = os.stat(target)
+            config.append_history(os.path.basename(target), subject,
+                                  target=os.path.abspath(target),
+                                  size=st.st_size, mtime=st.st_mtime)
         except Exception as e:  # noqa: BLE001
             _log("写归档历史失败（文件已归档成功）：%r" % (e,))
         _log("已移动：%s -> %s" % (src, target))
@@ -475,57 +478,129 @@ class App:
         self.refresh_main()
 
     # ============================================================ 自动清理
+    @staticmethod
+    def _cleanup_fingerprint_matches(rec, path):
+        """记录里的 size / mtime 是否与磁盘上的文件完全吻合（篡改/替换/更新过都不吻合）。"""
+        try:
+            size = int(rec.get("size"))
+            mtime = float(rec.get("mtime"))
+        except (TypeError, ValueError):
+            return False
+        try:
+            st = os.stat(path)
+        except OSError:
+            return False
+        return st.st_size == size and abs(st.st_mtime - mtime) < 1e-6
+
     def cleanup_history(self, force=False):
-        """按保留天数删除桌面科目文件夹里的旧归档文件，并同步清理历史。"""
+        """按保留天数回收旧归档文件，并同步清理历史。
+
+        安全规则：
+        - 只回收记录里 target + size + mtime 三者都与磁盘吻合的普通文件；
+          没有 target 的旧记录、缺字段的记录、文件已被改动/替换/移走的，一概不删；
+        - 所在驱动器没有可靠回收站（U 盘、网络盘等）时跳过并提示，避免永久删除；
+        - 整个读-改-写过程持有历史锁，历史文件以临时文件 + os.replace 原子写回。
+        返回 (已回收数, 失败数)。
+        """
         days = int(self.cfg.get("auto_clean_days") or 0)
-        if days <= 0 and not force:
-            return 0, 0
         if days <= 0:
             return 0, 0
         cutoff = time.time() - days * 86400
-        root = self.subject_root()
-        kept, targets = [], []
-        for rec in config.load_history():
-            try:
-                ts = float(rec.get("ts"))
-            except (TypeError, ValueError):
-                kept.append(rec)          # 老记录没有时间，先保留
-                continue
-            if ts >= cutoff:
-                kept.append(rec)
-                continue
-            path = os.path.join(root, str(rec.get("subject") or ""),
-                                str(rec.get("name") or ""))
-            try:
-                if os.path.isfile(path):
-                    targets.append(path)
-            except OSError:
-                pass
-        removed = 0
-        if targets:
-            removed, failed = winapi.recycle(targets)
-            if failed:
-                _log("自动清理：%d 个文件没能删除" % failed)
-        # 没删成功的文件，历史记录也保留，下次再试
-        still = set(os.path.normcase(t) for t in targets if os.path.exists(t))
-        if still:
-            for rec in config.load_history():
+        result = {"removed": 0, "failed": 0, "skipped": []}
+
+        def work(records):
+            kept = []
+            to_recycle = []
+            for rec in records:
+                if not isinstance(rec, dict):
+                    kept.append(rec)              # 异常记录原样保留，不动
+                    continue
                 try:
                     ts = float(rec.get("ts"))
                 except (TypeError, ValueError):
+                    kept.append(rec)              # 老记录没有时间，保留
                     continue
                 if ts >= cutoff:
-                    continue
-                path = os.path.join(root, str(rec.get("subject") or ""),
-                                    str(rec.get("name") or ""))
-                if os.path.normcase(path) in still:
                     kept.append(rec)
-        if len(kept) != len(config.load_history()):
-            config.rewrite_history(kept)
-        if removed or targets:
-            _log("自动清理：删除 %d 个超过 %d 天的归档文件" % (removed, days))
+                    continue
+                target = rec.get("target")
+                if not target or "size" not in rec or "mtime" not in rec:
+                    kept.append(rec)              # 没有 target 的旧记录：一律不删
+                    continue
+                path = str(target)
+                try:
+                    if not os.path.isabs(path) or os.path.islink(path) or not os.path.isfile(path):
+                        # 归档产物已经不在了（被手动移走/删除），没有可回收的文件
+                        _log("自动清理：记录指向的文件不存在，仅清理历史：%s" % path)
+                        continue
+                except OSError:
+                    kept.append(rec)
+                    continue
+                if not self._cleanup_fingerprint_matches(rec, path):
+                    _log("自动清理：文件与归档记录的大小/mtime 不符，跳过不动：%s" % path)
+                    kept.append(rec)
+                    continue
+                try:
+                    recyclable = winapi.can_recycle(path)
+                except Exception:  # noqa: BLE001
+                    recyclable = False
+                if not recyclable:
+                    result["skipped"].append(path)
+                    kept.append(rec)              # 跳过：保留记录，下次仍可处理
+                    _log("自动清理：跳过（所在磁盘可能没有回收站，删除会变成永久删除）：%s" % path)
+                    continue
+                to_recycle.append((rec, path))
+            if to_recycle:
+                try:
+                    winapi.recycle([p for _, p in to_recycle])
+                except Exception as e:  # noqa: BLE001
+                    _log("自动清理：调用回收站失败：%r" % (e,))
+                for rec, path in to_recycle:
+                    try:
+                        exists = os.path.exists(path)
+                    except OSError:
+                        exists = True
+                    if exists:
+                        result["failed"] += 1
+                        kept.append(rec)          # 没删成功，记录保留，下次再试
+                    else:
+                        result["removed"] += 1
+            records[:] = kept
+
+        try:
+            config.transaction_history(work)
+        except Exception as e:  # noqa: BLE001
+            _log("自动清理：写回历史失败：%r" % (e,))
+            return 0, 0
+        removed, failed, skipped = result["removed"], result["failed"], result["skipped"]
+        self._last_cleanup = {"removed": removed, "failed": failed,
+                              "skipped": list(skipped), "days": days}
+        if failed:
+            _log("自动清理：%d 个文件没能删除" % failed)
+        if skipped:
+            _log("自动清理：跳过 %d 个文件（可能没有回收站）" % len(skipped))
+            self._show_cleanup_skipped_bubble(skipped)
+        if removed or skipped:
+            _log("自动清理：回收 %d 个超过 %d 天的归档文件，跳过 %d 个"
+                 % (removed, days, len(skipped)))
             winapi.empty_working_set()
-        return removed, len(targets) - removed
+        return removed, failed
+
+    def _show_cleanup_skipped_bubble(self, skipped):
+        names = [os.path.basename(p) for p in skipped[:3]]
+        body = ["这 %d 个旧归档在 U 盘、网络盘等位置：" % len(skipped)]
+        body.extend("《%s》" % config.short_name(n, 30) for n in names)
+        if len(skipped) > len(names):
+            body.append("……等共 %d 个" % len(skipped))
+        body.append("这些位置可能没有回收站，删除会变成永久删除，")
+        body.append("所以这次没有动它们，文件都还在。")
+        self._show({
+            "title": "自动清理跳过了 %d 个旧文件" % len(skipped),
+            "body": body,
+            "hint": "想清理的话，请先手动把它们移到本机磁盘或自行处理",
+            "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+            "accent": "#B7791F",
+        }, duration=20)
 
     def _periodic_tick(self):
         """低频巡检：自动清理 + ClassIsland 定时一键归档。"""
