@@ -52,6 +52,8 @@ _GENERIC_WRITE = 0x40000000
 _DELETE = 0x00010000
 _FILE_WRITE_ATTRIBUTES = 0x0100
 _FILE_SHARE_READ = 0x00000001
+_FILE_SHARE_WRITE = 0x00000002
+_FILE_SHARE_DELETE = 0x00000004
 _CREATE_NEW = 1
 _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_READONLY = 0x00000001
@@ -121,6 +123,8 @@ _bind(_k32.SetFileTime,
 _bind(_k32.MoveFileExW, [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD],
       wintypes.BOOL)
 _bind(_k32.CloseHandle, [wintypes.HANDLE], wintypes.BOOL)
+_bind(_k32.GetVolumePathNameW, [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD],
+      wintypes.BOOL)
 
 
 class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
@@ -251,6 +255,29 @@ def _win_path(path):
     if p.startswith("\\\\"):
         return "\\\\?\\UNC\\" + p[2:]
     return "\\\\?\\" + p
+
+
+def _volume_root(path):
+    """返回 path 所在卷的根路径（同卷比较用）；路径不存在时向上找到最近的已存在祖先。"""
+    cur = os.path.abspath(path)
+    while cur and not os.path.exists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    buf = ctypes.create_unicode_buffer(1024)
+    if not _k32.GetVolumePathNameW(cur, buf, len(buf)):
+        return None
+    return os.path.normcase(buf.value)
+
+
+def _same_volume(a, b):
+    """a、b 是否位于同一个卷。判断失败时返回 False（走更保守的跨卷复制校验路径）。"""
+    try:
+        ra, rb = _volume_root(a), _volume_root(b)
+        return bool(ra) and ra == rb
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _reason_for_code(code):
@@ -400,18 +427,21 @@ def _open_read(path, retries=3):
     raise Win32Failure(last)
 
 
-def _open_source(path):
+def _open_source(path, share_delete=False):
     """独占写权限地打开原文件，返回 (句柄, FileSnapshot)。
 
-    共享模式只有 FILE_SHARE_READ：其他程序无法在归档期间写入或删除它；
-    请求 DELETE 访问是为了稍后能在同一句柄上安全地标记删除。
+    默认共享模式只有 FILE_SHARE_READ：其他程序无法在归档期间写入或删除它；
+    跨卷归档请求 DELETE 访问，是为了稍后能在同一句柄上安全地标记删除。
+    同卷改名（share_delete=True）时额外允许 FILE_SHARE_DELETE，否则改名会因
+    「另一个程序正在使用此文件」而失败；改名完成后会按文件身份重新核对。
     """
     if os.path.islink(path):
         raise MoveError("不支持归档符号链接，已跳过该文件：%s" % path, kind="unsupported")
+    share = _FILE_SHARE_READ | (_FILE_SHARE_DELETE if share_delete else 0)
     handle = _k32.CreateFileW(
         _win_path(path),
         _GENERIC_READ | _DELETE | _FILE_WRITE_ATTRIBUTES,
-        _FILE_SHARE_READ, None, _OPEN_EXISTING, 0, None)
+        share, None, _OPEN_EXISTING, 0, None)
     if _is_invalid_handle(handle):
         raise Win32Failure(ctypes.get_last_error())
     try:
@@ -612,6 +642,92 @@ def _rollback_target(path, log=None):
     return False
 
 
+# ---------------------------------------------------------------- 同卷改名
+def _verify_renamed_source(published, src_handle, src_snap):
+    """改名后核对：发布路径上的文件与打开时记录的源文件是同一个（卷/文件索引/size/mtime）。"""
+    try:
+        snap = _snapshot_handle(src_handle)
+        if not src_snap.same_state(snap):
+            return False
+        # 源句柄仍以「共享读+删」持有，这里必须同样允许共享写/删，否则打不开
+        handle = _k32.CreateFileW(
+            _win_path(published), _GENERIC_READ,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+            None, _OPEN_EXISTING, 0, None)
+        if _is_invalid_handle(handle):
+            return False
+        try:
+            now = _snapshot_handle(handle)
+        finally:
+            _close(handle)
+    except OSError:
+        return False
+    return (now.volume == src_snap.volume and now.index == src_snap.index
+            and now.size == src_snap.size and now.mtime_ns == src_snap.mtime_ns)
+
+
+def _archive_rename_same_volume(src, dst_dir, filename, exact_target,
+                                src_handle, src_snap, emit):
+    """同卷归档：用不覆盖目标的 os.rename 直接改名，不复制数据、不产生临时分片。
+
+    os.rename 在 Windows 上目标已存在时抛 FileExistsError，绝不会覆盖；
+    重名时按候选名逐个尝试顺延。改名后按文件身份复核，不一致就把文件移回原处。
+    """
+    if exact_target is not None:
+        reserved = _reserve_exact(exact_target)
+        try:
+            os.rename(src, reserved)
+        except FileExistsError as exc:
+            raise TargetExistsError("目标位置已存在同名文件，已拒绝覆盖：%s" % exact_target,
+                                    exact_target) from exc
+        except OSError as exc:
+            if os.path.lexists(reserved) and os.path.lexists(src):
+                raise TargetExistsError("目标位置已存在同名文件，已拒绝覆盖：%s" % exact_target,
+                                        exact_target) from exc
+            kind, why = _classify(exc)
+            raise MoveError("同盘移动原文件失败：%s，原文件未改动" % why, reserved,
+                            kind=kind) from exc
+        finally:
+            _release_target(reserved)
+        published = reserved
+    else:
+        while True:
+            reserved = _reserve_target(dst_dir, filename)
+            try:
+                os.rename(src, reserved)
+            except FileExistsError:
+                # 被其他线程/进程抢先占用该名字：让出并顺延下一个候选
+                _release_target(reserved)
+                continue
+            except OSError as exc:
+                _release_target(reserved)
+                if os.path.lexists(reserved) and os.path.lexists(src):
+                    continue
+                kind, why = _classify(exc)
+                raise MoveError("同盘移动原文件失败：%s，原文件未改动" % why, reserved,
+                                kind=kind) from exc
+            published = reserved
+            _release_target(reserved)
+            break
+
+    if not _verify_renamed_source(published, src_handle, src_snap):
+        # 改名后核对不一致：撤销本次改名，把文件移回原位置（不覆盖原路径上新出现的文件）
+        warning = ""
+        try:
+            if os.path.isfile(published) and not os.path.lexists(src):
+                os.rename(published, src)
+            else:
+                warning = "；警告：无法自动移回原位置，请手动检查 %s" % published
+        except OSError as exc:
+            warning = ("；警告：移回原位置失败（%s），请手动把 %s 移回 %s"
+                       % (exc, published, src))
+        raise MoveError("移动后核对源文件状态不一致，已撤销本次移动" + warning,
+                        published, kind="changed")
+
+    emit("归档成功（同盘改名）：%s -> %s｜%d 字节" % (src, published, src_snap.size))
+    return published
+
+
 # ---------------------------------------------------------------- 核心实现
 def _archive_impl(src, dst_dir, filename, exact_target=None,
                   delay=HIDE_DELAY, retries=RETRIES, log=None):
@@ -632,12 +748,13 @@ def _archive_impl(src, dst_dir, filename, exact_target=None,
     published = None
     reserved = None
     src_snap = None
+    same_volume = _same_volume(src, dst_dir)
 
     try:
         emit("归档开始：%s -> %s" % (src, fallback))
-        # 1) 加锁打开源文件（写/删被挡住，拿到的就是当前最新内容）
+        # 1) 加锁打开源文件（写被挡住，拿到的就是当前最新内容）
         try:
-            src_handle, src_snap = _open_source(src)
+            src_handle, src_snap = _open_source(src, share_delete=same_volume)
         except MoveError as exc:
             exc.target = fallback
             raise
@@ -659,7 +776,12 @@ def _archive_impl(src, dst_dir, filename, exact_target=None,
             raise TargetExistsError("目标位置已存在同名文件，已拒绝覆盖：%s" % exact_target,
                                     exact_target)
 
-        # 3) 目标目录内创建唯一临时文件
+        # 2.5) 同卷：直接原子改名，不复制数据
+        if same_volume:
+            return _archive_rename_same_volume(src, dst_dir, filename, exact_target,
+                                               src_handle, src_snap, emit)
+
+        # 3) 跨卷：目标目录内创建唯一临时文件
         try:
             temp_handle, part = _create_temp(dst_dir)
         except OSError as exc:

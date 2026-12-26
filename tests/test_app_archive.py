@@ -202,6 +202,7 @@ def test_move_file_disk_full_shows_specific_hint_and_keeps_source(tmp_path, monk
         raise fsmove.Win32Failure(112)
 
     monkeypatch.setattr(fsmove, "_write_all", no_space)
+    monkeypatch.setattr(fsmove, "_same_volume", lambda a, b: False)  # 模拟跨盘复制路径
     app._move_file(src, "数学")
 
     assert len(app.shown) == 1
@@ -239,6 +240,7 @@ def test_same_source_concurrent_move_file_only_archives_once(tmp_path, monkeypat
         return real_copy(src_handle, dst_handle)
 
     monkeypatch.setattr(fsmove, "_copy_and_hash", slow_copy)
+    monkeypatch.setattr(fsmove, "_same_volume", lambda a, b: False)  # 模拟跨盘复制路径
 
     t1 = threading.Thread(target=app._move_file, args=(src, "数学"))
     t1.start()

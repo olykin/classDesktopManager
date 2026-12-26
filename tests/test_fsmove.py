@@ -55,6 +55,15 @@ def _clean(fsmove_clean):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _force_cross_volume_copy(tmp_path, monkeypatch):
+    """本文件原有用例覆盖的是「跨盘复制 + 校验」路径：强制按跨盘处理。
+
+    真实同盘改名路径的用例在 test_fsmove_item2.py 中单独覆盖。
+    """
+    monkeypatch.setattr(fsmove, "_same_volume", lambda a, b: False)
+
+
 # ---------------------------------------------------------------- 正常归档
 def test_normal_archive_verifies_content_and_removes_source(tmp_path):
     data = b"hello archive \x00\x01\xff" * 100
