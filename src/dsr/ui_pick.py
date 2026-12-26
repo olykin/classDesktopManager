@@ -130,9 +130,9 @@ class FolderPicker:
         card = tk.Frame(wrap, bg=CARD, highlightthickness=1,
                         highlightbackground=BORDER)
         card.pack(fill="both", expand=True, pady=(px(10), 0))
-        tk.Label(card, text="放到哪个文件夹（桌面下）", bg=CARD, fg=MUTED,
-                 font=_font(9, True)).pack(anchor="w", padx=px(14),
-                                           pady=(px(10), px(4)))
+        self.lbl_where = tk.Label(card, text="放到哪个文件夹（桌面下）",
+                                  bg=CARD, fg=MUTED, font=_font(9, True))
+        self.lbl_where.pack(anchor="w", padx=px(14), pady=(px(10), px(4)))
         holder = tk.Frame(card, bg=CARD)
         holder.pack(fill="both", expand=True, padx=px(14), pady=(0, px(6)))
         self.lst = tk.Listbox(holder, bg=SOFT, fg=TEXT, font=_font(10),
@@ -151,8 +151,8 @@ class FolderPicker:
         brow = tk.Frame(card, bg=CARD)
         brow.pack(fill="x", padx=px(14), pady=(px(2), px(8)))
         FlatButton(brow, "新建文件夹…", self._new_folder).pack(side="left")
-        FlatButton(brow, "打开桌面", self._open_desktop).pack(
-            side="left", padx=px(6))
+        self.btn_open = FlatButton(brow, "打开桌面", self._open_desktop)
+        self.btn_open.pack(side="left", padx=px(6))
         FlatButton(brow, "刷新列表", self._reload).pack(side="left")
 
         # ---- 记住选择
@@ -174,13 +174,17 @@ class FolderPicker:
         self._reload()
 
     # ------------------------------------------------------------ 数据
+    def _subject_root(self):
+        """科目文件夹所在的根目录（自定义位置或桌面）。"""
+        return config.subject_root(self.app.cfg)
+
     def _candidates(self):
-        """返回候选文件夹：既有科目 + 桌面上真实存在的其它子文件夹。"""
-        desktop = self.app.desktop
+        """返回候选文件夹：既有科目 + 科目位置里真实存在的其它子文件夹。"""
+        root = self._subject_root()
         names = list(config.subject_names(self.app.cfg))
         try:
-            for entry in sorted(os.listdir(desktop)):
-                full = os.path.join(desktop, entry)
+            for entry in sorted(os.listdir(root)):
+                full = os.path.join(root, entry)
                 if not os.path.isdir(full):
                     continue
                 if entry.startswith(".") or entry.startswith("$"):
@@ -193,10 +197,18 @@ class FolderPicker:
 
     def _reload(self):
         self._names = self._candidates()
-        desktop = self.app.desktop
+        root = self._subject_root()
+        custom = bool(config.custom_subject_root(self.app.cfg))
+        if custom:
+            self.lbl_where.configure(
+                text="放到哪个文件夹（%s）" % short_path(root, 26))
+            self.btn_open.configure(text="打开科目位置")
+        else:
+            self.lbl_where.configure(text="放到哪个文件夹（桌面下）")
+            self.btn_open.configure(text="打开桌面")
         self.lst.delete(0, "end")
         for n in self._names:
-            exists = os.path.isdir(os.path.join(desktop, n))
+            exists = os.path.isdir(os.path.join(root, n))
             self.lst.insert("end", "  %s   %s"
                             % ("[已有]" if exists else "[待建]", n))
         if self._names:
@@ -228,7 +240,7 @@ class FolderPicker:
             return
         name = name.strip()
         try:
-            os.makedirs(os.path.join(self.app.desktop, name), exist_ok=True)
+            os.makedirs(os.path.join(self._subject_root(), name), exist_ok=True)
         except Exception:
             pass
         # 顺手加进科目列表，下次就能自动识别了
@@ -246,7 +258,10 @@ class FolderPicker:
             self._on_select()
 
     def _open_desktop(self):
-        self.app.open_desktop()
+        if config.custom_subject_root(self.app.cfg):
+            self.app.open_subjects_root()
+        else:
+            self.app.open_desktop()
 
     # ------------------------------------------------------------ 换文件
     def set_file(self, path, size=0, origin="", kind="", on_done=None):

@@ -129,6 +129,7 @@ DEFAULTS = {
     "ext_subjects": {},          # {".xlsx": "数学"} 老师亲自指定过的类型映射
     "first_run": True,
     "desktop_path": "",          # 留空表示自动检测
+    "subjects_root": "",         # 科目文件夹所在位置；留空表示跟随桌面
     "watch_downloads": False,    # 是否同时监视下载文件夹（默认关闭）
     "downloads_path": "",        # 留空表示自动检测（含用户改过下载位置的情况）
     "classisland_enabled": False,   # 是否按 ClassIsland 当前课程辅助分类
@@ -176,7 +177,7 @@ def load():
             data["oobe_done"] = True
         cfg = _merge_defaults(data)
         if not cfg.get("subjects"):
-            cfg["subjects"] = build_default_subjects(cfg.get("desktop_path") or None)
+            cfg["subjects"] = build_default_subjects(subject_root(cfg))
         return cfg
 
 
@@ -210,7 +211,7 @@ def normalize_subject(entry):
 
 
 def build_default_subjects(desktop_path=None):
-    """优先采用桌面上真实存在的子文件夹作为科目文件夹。"""
+    """优先采用科目文件夹位置里真实存在的子文件夹作为科目文件夹。"""
     names = []
     d = desktop_path or paths_os_desktop()
     try:
@@ -231,6 +232,29 @@ def paths_os_desktop():
     return winapi.get_desktop_path()
 
 
+def desktop_dir(cfg):
+    """被监视的桌面目录（desktop_path 留空时自动检测）。"""
+    return str((cfg or {}).get("desktop_path") or "").strip() or paths_os_desktop()
+
+
+def custom_subject_root(cfg):
+    """用户在设置里自选的科目文件夹位置；没设置（或只填了空白）时返回 ""。"""
+    raw = str((cfg or {}).get("subjects_root") or "").strip()
+    if not raw:
+        return ""
+    return os.path.normpath(os.path.expanduser(raw))
+
+
+def subject_root(cfg):
+    """科目文件夹所在的根目录。
+
+    设置里选了自定义位置就用它；留空则跟随桌面（与旧版本行为一致）。
+    自定义目录暂时不存在时仍然返回它，归档时会自动创建（或给出失败提示），
+    不会悄悄把文件放到别处。
+    """
+    return custom_subject_root(cfg) or desktop_dir(cfg)
+
+
 def subject_names(cfg):
     return [s["name"] for s in cfg.get("subjects", []) if s.get("name")]
 
@@ -238,8 +262,7 @@ def subject_names(cfg):
 def subject_exists(cfg, name):
     if not name:
         return False
-    desktop = cfg.get("desktop_path") or paths_os_desktop()
-    return os.path.isdir(os.path.join(desktop, name))
+    return os.path.isdir(os.path.join(subject_root(cfg), name))
 
 
 # 中文科目名 -> 桌面上可能已经存在的英文文件夹名（老师自己建的）
@@ -262,7 +285,7 @@ SUBJECT_ALIASES = {
 
 
 def resolve_subject_folder(cfg, subject):
-    """把建议的科目名落到桌面上真实存在的文件夹。
+    """把建议的科目名落到科目文件夹位置里真实存在的文件夹。
 
     优先级：完全同名 > 大小写不同但同名 > 常见英文别名（如 英语 -> English）。
     都找不到时原样返回，归档流程会新建同名文件夹。
@@ -270,27 +293,27 @@ def resolve_subject_folder(cfg, subject):
     subject = str(subject or "").strip()
     if not subject:
         return subject
-    desktop = cfg.get("desktop_path") or paths_os_desktop()
-    exact = os.path.join(desktop, subject)
+    root = subject_root(cfg)
+    exact = os.path.join(root, subject)
     if os.path.isdir(exact):
         return subject
     try:
-        entries = sorted(os.listdir(desktop))
+        entries = sorted(os.listdir(root))
     except Exception:
         return subject
     lower = subject.lower()
     for entry in entries:
-        if entry.lower() == lower and os.path.isdir(os.path.join(desktop, entry)):
+        if entry.lower() == lower and os.path.isdir(os.path.join(root, entry)):
             return entry
     want = list(SUBJECT_ALIASES.get(subject, []))
-    # 反过来：科目名本身是英文（English），桌面上可能只有「英语」文件夹
+    # 反过来：科目名本身是英文（English），科目文件夹位置里可能只有「英语」文件夹
     for cn, aliases in SUBJECT_ALIASES.items():
         if lower in aliases and cn not in want:
             want.append(cn)
     if not want:
         return subject
     for entry in entries:
-        if not os.path.isdir(os.path.join(desktop, entry)):
+        if not os.path.isdir(os.path.join(root, entry)):
             continue
         el = entry.lower()
         if el in {w.lower() for w in want}:

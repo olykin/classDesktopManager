@@ -554,6 +554,82 @@ def cursor_pos():
     return (p.x, p.y)
 
 
+def find_process_paths(name_part):
+    """返回正在运行的、进程名包含 name_part（不区分大小写）的可执行文件路径。
+
+    用于定位 ClassIsland 装在哪里（插件版本要从它的 Plugins 目录里读）。
+    任何失败都静默返回空列表。
+    """
+    out = []
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k.Process32FirstW.argtypes = [wintypes.HANDLE,
+                                      ctypes.POINTER(PROCESSENTRY32W)]
+        k.Process32FirstW.restype = wintypes.BOOL
+        k.Process32NextW.argtypes = [wintypes.HANDLE,
+                                     ctypes.POINTER(PROCESSENTRY32W)]
+        k.Process32NextW.restype = wintypes.BOOL
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                  wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD)]
+        k.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.CloseHandle.restype = wintypes.BOOL
+
+        snap = k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return out
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = k.Process32FirstW(snap, ctypes.byref(entry))
+            needle = str(name_part or "").lower()
+            while ok:
+                if needle in str(entry.szExeFile).lower():
+                    h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False,
+                                      entry.th32ProcessID)
+                    if h:
+                        try:
+                            size = wintypes.DWORD(1024)
+                            buf = ctypes.create_unicode_buffer(size.value)
+                            if k.QueryFullProcessImageNameW(
+                                    h, 0, buf, ctypes.byref(size)):
+                                p = buf.value
+                                if p and p not in out:
+                                    out.append(p)
+                        finally:
+                            k.CloseHandle(h)
+                ok = k.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k.CloseHandle(snap)
+    except Exception:
+        return out
+    return out
+
+
 def get_desktop_path():
     """当前用户桌面目录（真实路径，OneDrive 重定向也能拿到）。"""
     try:

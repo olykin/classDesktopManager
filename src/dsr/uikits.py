@@ -21,8 +21,8 @@ from .uishared import font as _font, px
 BG = "#F2F5FA"
 SURFACE = "#FFFFFF"
 INK = "#1C2940"
-SUB = "#6C7C93"
-LINE = "#E4EAF3"
+SUB = "#52627A"
+LINE = "#D9E2EE"
 BRAND = "#3D6FE0"
 BRAND_D = "#2F59B8"
 VIOLET = "#7C5CFF"
@@ -46,7 +46,7 @@ def round_rect(cv, x1, y1, x2, y2, r, **kw):
     """用平滑多边形画圆角矩形，避免 arc 锯齿和接缝。"""
     r = max(0, min(r, (x2 - x1) / 2.0, (y2 - y1) / 2.0))
     pts = []
-    steps = 6
+    steps = 12
     corners = ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
                (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180))
     for cx, cy, start in corners:

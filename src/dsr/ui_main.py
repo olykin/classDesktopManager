@@ -18,7 +18,8 @@ from . import config, lesson, paths, update, winapi
 from .uikits import (BG, BRAND, BRAND_D, CHIP, DANGER, INK, LINE, OK, SOFT,
                      SUB, SURFACE, VIOLET, WARN, AnimButton, ScrollArea,
                      round_rect)
-from .uishared import center as _center, font as _font, px, short_path
+from .uishared import (center as _center, dither_rgb, font as _font, px,
+                       short_path)
 
 WIDTH = px(880)
 HEIGHT = px(650)
@@ -115,6 +116,11 @@ class MainWindow:
                         font=_font(9, True), cursor="hand2")
         link.pack(side="right", padx=(0, px(14)), pady=(px(8), 0))
         link.bind("<Button-1>", lambda e: self.app.open_desktop())
+        self._root_link = tk.Label(head, text="打开科目位置", bg=BG,
+                                   fg=BRAND_D, font=_font(9, True),
+                                   cursor="hand2")
+        self._root_link.bind("<Button-1>",
+                             lambda e: self.app.open_subjects_root())
         self.lbl_hint = tk.Label(body, text="", bg=BG, fg=SUB, font=_font(9),
                                  anchor="w")
         self.lbl_hint.pack(fill="x", padx=pad)
@@ -196,7 +202,8 @@ class MainWindow:
             d = ImageDraw.Draw(img)
             for y in range(h):
                 t = y / float(max(1, h - 1))
-                col = tuple(int(top[i] + (bot[i] - top[i]) * t) for i in range(3))
+                col = tuple(int(round(top[i] + (bot[i] - top[i]) * t))
+                            for i in range(3))
                 d.line([(0, y), (w, y)], fill=col, width=1)
             # 柔和光斑：高斯模糊后再叠一层很淡的白
             from PIL import ImageFilter
@@ -207,6 +214,8 @@ class MainWindow:
             glow = glow.filter(ImageFilter.GaussianBlur(max(24, w // 12)))
             white = Image.new("RGB", (w, h), "#FFFFFF")
             img = Image.composite(white, img, glow)
+            # 量化后的渐变会有色阶环，加细微抖动把色带打散，侧栏过渡更干净
+            img = dither_rgb(img)
             photo = ImageTk.PhotoImage(img)
             self._photos.append(photo)
             c.create_image(0, 0, anchor="nw", image=photo)
@@ -215,7 +224,7 @@ class MainWindow:
         c.create_text(px(30), px(34), text="classDesktopManager", anchor="w",
                       fill="#FFFFFF", font=_font(15, True))
         self.lbl_side_state = c.create_text(px(30), px(60), text="", anchor="w",
-                                            fill="#C9D8F2", font=_font(8))
+                                            fill="#DCE8FA", font=_font(8))
 
         # 统计
         self.stat_items = []
@@ -227,11 +236,11 @@ class MainWindow:
                 px(30), y + px(6), text="0", anchor="w", fill="#FFFFFF",
                 font=_font(18, True)))
             c.create_text(px(30), y + px(34), text=name, anchor="w",
-                          fill="#A9BFE4", font=_font(8))
+                          fill="#C2D3EF", font=_font(8))
             y += px(112)
 
         c.create_text(px(30), HEIGHT - px(26), text="v%s · GPL-3.0" %
-                      paths.APP_VERSION, anchor="w", fill="#8FA6CC",
+                      paths.APP_VERSION, anchor="w", fill="#B3C6E4",
                       font=_font(8))
 
     # ------------------------------------------------------------ 刷新
@@ -276,8 +285,17 @@ class MainWindow:
             text="配置：%s    ·    托盘图标单击可打开本窗口" %
                  short_path(paths.appdata_dir(), 48))
 
+        # 自定义了科目文件夹位置时，多给一个「打开科目位置」入口
+        custom_root = bool(config.custom_subject_root(cfg))
+        if custom_root and not self._root_link.winfo_manager():
+            self._root_link.pack(side="right", padx=(0, px(14)),
+                                 pady=(px(8), 0))
+        elif not custom_root and self._root_link.winfo_manager():
+            self._root_link.pack_forget()
+
         sig = "|".join([str(len(hist)), str(len(names)), str(paused),
-                        cfg.get("watch_downloads") and "1" or "0"])
+                        cfg.get("watch_downloads") and "1" or "0",
+                        config.subject_root(cfg)])
         if sig != self._sig:
             self._sig = sig
             self._rebuild_subjects(names)
@@ -301,9 +319,9 @@ class MainWindow:
         line.pack(fill="x")
         used = 0
         limit = WIDTH - SIDEBAR - px(34) * 2 - px(36) * 2
-        desktop = self.app.desktop
+        root = config.subject_root(self.app.cfg)
         for name in names:
-            exists = os.path.isdir(os.path.join(desktop, name))
+            exists = os.path.isdir(os.path.join(root, name))
             text = ("● " if exists else "○ ") + name
             cw = px(30) + px(13) * len(text)
             if used + cw > limit:

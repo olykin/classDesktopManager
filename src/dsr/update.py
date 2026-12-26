@@ -22,6 +22,8 @@ API_RELEASES = "https://api.github.com/repos/%s/releases" % REPO
 LATEST_PAGE = "https://github.com/%s/releases/latest" % REPO
 RELEASE_PAGE = "https://github.com/%s/releases" % REPO
 EXE_NAME = "classDesktopManager.exe"
+# ClassIsland 联动插件最新正式版的下载页（离线时用来兜底的已知最新版）
+PLUGIN_TAG_FALLBACK = "1.1.0.0"
 
 # 更新源：github 直连；gitproxy 走公共加速镜像（国内网络更稳）
 UPDATE_SOURCES = [("github", "GitHub 直连"), ("gitproxy", "GitHub 镜像（gh-proxy）")]
@@ -44,6 +46,73 @@ def is_newer(latest, current):
     a = version_tuple(latest)
     b = version_tuple(current)
     return bool(a and b and a > b)
+
+
+# ------------------------------------------------------------ 课程联动插件
+_PLUGIN_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)\.(\d+)$")
+
+
+def plugin_version_tuple(text):
+    """把插件版本号 '1.1.0.0' 变成可比较的四元组；非法时返回 ()。"""
+    m = _PLUGIN_TAG_RE.match(str(text or "").strip())
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.groups())
+
+
+def is_newer_plugin(latest, current):
+    a = plugin_version_tuple(latest)
+    b = plugin_version_tuple(current)
+    return bool(a and b and a > b)
+
+
+def plugin_page(tag=None):
+    """插件某个正式版的 Release 页面地址。"""
+    tag = str(tag or "").strip() or PLUGIN_TAG_FALLBACK
+    return "https://github.com/%s/releases/tag/%s" % (REPO, tag)
+
+
+def fetch_latest_plugin(timeout=10, source="github"):
+    """返回最新的 ClassIsland 联动插件正式版信息 dict；失败返回 None。
+
+    插件 Release 的 tag 是四段式（如 1.1.0.0），没有 v 前缀，
+    与软件本体的 vX.Y.Z 区分开；跳过草稿 / 预发布和软件本体。
+    """
+    try:
+        data = _get_json(API_RELEASES + "?per_page=30", timeout=timeout,
+                         source=source)
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    best = None
+    for rel in data:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        ver = plugin_version_tuple(tag)
+        if not ver:
+            continue
+        asset_url = ""
+        size = 0
+        for asset in rel.get("assets") or []:
+            if str(asset.get("name") or "").lower().endswith(".cipx"):
+                asset_url = asset.get("browser_download_url") or ""
+                size = int(asset.get("size") or 0)
+                break
+        info = {
+            "version": tag,
+            "tag": tag,
+            "name": rel.get("name") or tag,
+            "page": rel.get("html_url") or plugin_page(tag),
+            "notes": rel.get("body") or "",
+            "asset_url": asset_url,
+            "size": size,
+            "date": rel.get("published_at") or rel.get("created_at") or "",
+        }
+        if best is None or ver > plugin_version_tuple(best["tag"]):
+            best = info
+    return best
 
 
 def _route(url, source="github"):

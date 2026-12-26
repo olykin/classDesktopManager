@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import os
+import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 
@@ -27,8 +28,8 @@ SIDEBAR = px(196)
 
 CORNERS = [("br", "右下"), ("bl", "左下"), ("tr", "右上"), ("tl", "左上")]
 MODES = [("smart", "智能"), ("usb", "仅 U 盘"), ("all", "所有文件")]
-CI_PLUGIN_PAGE = ("https://github.com/olykin/classDesktopManager/"
-                  "releases/tag/1.0.0.0")
+# 兜底下载页：联网拿到最新正式版后会被替换成真实的 Release 链接
+CI_PLUGIN_PAGE = update.plugin_page()
 
 NAV = [("grid", "常规"), ("bell", "提醒方式"), ("folder", "文件与科目"),
        ("dot", "提示人物"), ("dot", "课程联动"), ("refresh", "更新与清理")]
@@ -94,7 +95,7 @@ class SettingsWindow:
             item.pack(padx=px(12), pady=px(2))
             self.nav.append(item)
         tk.Label(self.nav_box, text="v%s · 本机保存" % paths.APP_VERSION,
-                 bg=SURFACE, fg="#9AA8BC", font=_font(8)).pack(
+                 bg=SURFACE, fg="#66768D", font=_font(8)).pack(
             side="bottom", anchor="w", padx=px(24), pady=(0, px(18)))
 
         # 右侧头
@@ -278,8 +279,19 @@ class SettingsWindow:
         self._spacer(card, px(14))
 
         card = self._card(body, "科目文件夹")
-        tk.Label(card, text="双击桌面上的同名文件夹可直接打开；"
-                            "这些名字也会用于课程联动。",
+        # 科目文件夹位置：默认跟随桌面，也可以放到任意文件夹
+        rootrow = tk.Frame(card, bg=SURFACE)
+        rootrow.pack(fill="x", padx=px(18), pady=(0, px(10)))
+        self.lbl_root = tk.Label(rootrow, text="", bg=SURFACE, fg=INK,
+                                 font=_font(9), anchor="w", justify="left")
+        self.lbl_root.pack(side="left", fill="x", expand=True)
+        AnimButton(rootrow, "改回桌面", self._use_desktop_root, kind="soft",
+                   width=px(96), height=40).pack(side="right")
+        AnimButton(rootrow, "更改…", self._pick_subjects_root, kind="ghost",
+                   width=px(88), height=40).pack(side="right", padx=px(8))
+        self._refresh_root_label()
+        tk.Label(card, text="归档时文件会移动到「科目文件夹位置」下的同名文件夹；"
+                            "不在桌面也没关系，可以点「更改…」自己选。",
                  bg=SURFACE, fg=SUB, font=_font(8), anchor="w",
                  justify="left").pack(anchor="w", padx=px(18),
                                       pady=(0, px(8)))
@@ -297,7 +309,7 @@ class SettingsWindow:
                    width=px(80), height=40).pack(side="left", padx=px(8))
         AnimButton(brow, "删除", self._del_subject, kind="danger",
                    width=px(80), height=40).pack(side="left")
-        AnimButton(brow, "从桌面读取", self._import_subjects, kind="ghost",
+        AnimButton(brow, "扫描文件夹", self._import_subjects, kind="ghost",
                    width=px(112), height=40).pack(side="right")
         self._reload_subjects()
 
@@ -372,10 +384,19 @@ class SettingsWindow:
         CheckRow(card, "上课时直接归档，不再弹气泡", self.v_lesson_auto,
                  "适合已经信任课程识别的老师").pack(fill="x", padx=px(18))
         self._spacer(card, px(8))
-        link = tk.Label(card, text="去下载插件 →", bg=SURFACE, fg=BRAND_D,
-                        font=_font(9, True), cursor="hand2")
-        link.pack(anchor="w", padx=px(18), pady=(0, px(6)))
-        link.bind("<Button-1>", lambda e: self.app.open_url(CI_PLUGIN_PAGE))
+        self._plugin_latest = None
+        self._plugin_checking = False
+        self._plugin_failed = False
+        self._plugin_url = update.plugin_page()
+        self.lnk_plugin = tk.Label(card, text="去下载最新插件 →", bg=SURFACE,
+                                   fg=BRAND_D, font=_font(9, True),
+                                   cursor="hand2")
+        self.lnk_plugin.pack(anchor="w", padx=px(18), pady=(0, px(2)))
+        self.lnk_plugin.bind("<Button-1>",
+                             lambda e: self.app.open_url(self._plugin_url))
+        self.lbl_plugin = tk.Label(card, text="", bg=SURFACE, fg=SUB,
+                                   font=_font(8), anchor="w", justify="left")
+        self.lbl_plugin.pack(anchor="w", padx=px(18), pady=(0, px(6)))
         tk.Label(card,
                  text="插件只在本机写一个状态文件，不上传任何数据；"
                       "关掉 ClassIsland 或超过一分钟没更新就自动忽略。",
@@ -387,14 +408,19 @@ class SettingsWindow:
         self.lbl_ci = tk.Label(card, text="", bg=SURFACE, fg=INK,
                                font=_font(9), anchor="w", justify="left")
         self.lbl_ci.pack(anchor="w", padx=px(18), pady=(px(2), px(6)))
-        AnimButton(card, "刷新状态", self._refresh_ci_label, kind="ghost",
-                   width=px(104), height=40).pack(anchor="w", padx=px(18),
-                                                  pady=(0, px(12)))
+        crow = tk.Frame(card, bg=SURFACE)
+        crow.pack(fill="x", padx=px(18), pady=(0, px(12)))
+        AnimButton(crow, "刷新状态", self._refresh_ci_label, kind="ghost",
+                   width=px(104), height=40).pack(side="left")
+        AnimButton(crow, "检查插件更新", self._check_plugin_update, kind="soft",
+                   width=px(132), height=40).pack(side="left", padx=px(8))
         self.lbl_ci_extra = tk.Label(
             card, text="", bg=SURFACE, fg=SUB, font=_font(8), anchor="w",
             justify="left")
         self.lbl_ci_extra.pack(anchor="w", padx=px(18), pady=(0, px(14)))
         self._refresh_ci_label()
+        self._refresh_plugin_label()
+        self._check_plugin_update()
 
     # ------------------------------------------------------------ 更新与清理
     def _build_update(self):
@@ -516,9 +542,102 @@ class SettingsWindow:
             parent=self.win)
         self._refresh_clean_label()
 
+    # ------------------------------------------------------------ 科目位置
+    def _subjects_root_display(self):
+        custom = config.custom_subject_root(self.cfg)
+        if custom:
+            text = "科目文件夹位置：" + short_path(custom, 38)
+            if not os.path.isdir(custom):
+                text += "（文件夹还不存在，归档时会自动创建）"
+            return text
+        return "科目文件夹位置：跟随桌面（默认）"
+
+    def _refresh_root_label(self):
+        self.lbl_root.configure(text=self._subjects_root_display())
+
+    def _pick_subjects_root(self):
+        from tkinter import filedialog
+        cur = config.subject_root(self.cfg)
+        chosen = filedialog.askdirectory(
+            parent=self.win, title="选择科目文件夹位置",
+            initialdir=cur if os.path.isdir(cur) else None)
+        if not chosen:
+            return
+        self.cfg["subjects_root"] = os.path.normpath(chosen)
+        self._refresh_root_label()
+        self._reload_subjects()
+
+    def _use_desktop_root(self):
+        """把科目文件夹位置改回「跟随桌面」。"""
+        self.cfg["subjects_root"] = ""
+        self._refresh_root_label()
+        self._reload_subjects()
+
     # ------------------------------------------------------------ 更新
     def _check_updates(self):
         self.app.check_updates(True)
+
+    # ------------------------------------------------------------ 插件版本
+    def _refresh_plugin_label(self):
+        try:
+            installed = lesson.installed_plugin_version()
+        except Exception:  # noqa: BLE001
+            installed = ""
+        latest = getattr(self, "_plugin_latest", None)
+        parts = ["已安装插件 v%s" % installed if installed
+                 else "未检测到已安装的联动插件"]
+        if latest:
+            ver = str(latest.get("version") or "")
+            if installed and update.is_newer_plugin(ver, installed):
+                parts.append("发现新版本 v%s，建议更新" % ver)
+            elif installed:
+                parts.append("已是最新（v%s）" % ver)
+            else:
+                parts.append("最新版本 v%s" % ver)
+        elif getattr(self, "_plugin_checking", False):
+            parts.append("正在获取最新版本…")
+        elif getattr(self, "_plugin_failed", False):
+            parts.append("暂时获取不到最新版本，链接指向已知最新正式版 v%s"
+                         % update.PLUGIN_TAG_FALLBACK)
+        text = " · ".join(parts)
+        if latest and update.is_newer_plugin(latest.get("version"), installed or ""):
+            self.lbl_plugin.configure(text=text, fg="#B7791F")
+        else:
+            self.lbl_plugin.configure(text=text, fg=SUB)
+
+    def _check_plugin_update(self):
+        """后台获取插件最新正式版，把下载链接更新到对应 Release 页面。"""
+        if getattr(self, "_plugin_checking", False):
+            return
+        self._plugin_checking = True
+        self._plugin_failed = False
+        self._refresh_plugin_label()
+        source = self.cfg.get("update_source", "github")
+
+        def work():
+            try:
+                info = update.fetch_latest_plugin(source=source)
+            except Exception:  # noqa: BLE001
+                info = None
+
+            def done():
+                self._plugin_checking = False
+                if not self.alive():
+                    return
+                if info:
+                    self._plugin_latest = info
+                    self._plugin_url = (info.get("page")
+                                        or update.plugin_page(info.get("version")))
+                else:
+                    self._plugin_failed = True
+                self._refresh_plugin_label()
+
+            try:
+                self.app._ui(done)
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ 课程
     def _refresh_ci_label(self):
@@ -546,9 +665,9 @@ class SettingsWindow:
     # ------------------------------------------------------------ 科目
     def _reload_subjects(self):
         self.lst.delete(0, "end")
-        desktop = self.cfg.get("desktop_path") or winapi.get_desktop_path()
+        root = config.subject_root(self.cfg)
         for s in self.cfg.get("subjects", []):
-            exists = os.path.isdir(os.path.join(desktop, s.get("name", "")))
+            exists = os.path.isdir(os.path.join(root, s.get("name", "")))
             kws = "、".join(s.get("keywords", [])[:4])
             self.lst.insert("end", "  %s  %s   [%s]" % (
                 "[已有]" if exists else "[待建]", s.get("name", ""), kws))
@@ -617,13 +736,16 @@ class SettingsWindow:
             self._reload_subjects()
 
     def _import_subjects(self):
-        desktop = self.cfg.get("desktop_path") or winapi.get_desktop_path()
+        root = config.subject_root(self.cfg)
         try:
-            found = [e for e in sorted(os.listdir(desktop))
-                     if os.path.isdir(os.path.join(desktop, e))
+            found = [e for e in sorted(os.listdir(root))
+                     if os.path.isdir(os.path.join(root, e))
                      and not e.startswith(".") and not e.startswith("$")]
         except Exception as e:  # noqa: BLE001
-            messagebox.showerror("失败", "读取桌面失败：%s" % e, parent=self.win)
+            messagebox.showerror(
+                "失败",
+                "读取科目文件夹位置失败：%s\n可以点「更改…」重新选择一个文件夹。"
+                % e, parent=self.win)
             return
         have = set(config.subject_names(self.cfg))
         added = 0
@@ -633,7 +755,7 @@ class SettingsWindow:
             self.cfg["subjects"].append(config.normalize_subject(name))
             added += 1
         self._reload_subjects()
-        messagebox.showinfo("完成", "从桌面新增了 %d 个科目文件夹。" % added,
+        messagebox.showinfo("完成", "从科目文件夹位置新增了 %d 个科目文件夹。" % added,
                             parent=self.win)
 
     # ------------------------------------------------------------ 预览
@@ -664,7 +786,7 @@ class SettingsWindow:
             return
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg["subjects"] = config.build_default_subjects(
-            self.cfg.get("desktop_path") or winapi.get_desktop_path())
+            config.subject_root(self.cfg))
         self.v_autostart.set(False)
         self.v_start_min.set(True)
         self.v_close_tray.set(True)
@@ -688,6 +810,7 @@ class SettingsWindow:
         self._refresh_ci_label()
         self._refresh_dl_label()
         self._refresh_clean_label()
+        self._refresh_root_label()
         for k, _l in config.AUTO_KIND_CHOICES:
             self.v_kinds[k].set(k in config.DEFAULTS["auto_kinds"])
         self._reload_subjects()
@@ -712,6 +835,7 @@ class SettingsWindow:
                              if self.v_kinds[k].get()]
         cfg["watch_downloads"] = bool(self.v_downloads.get())
         cfg["downloads_path"] = str(self.cfg.get("downloads_path") or "").strip()
+        cfg["subjects_root"] = str(self.cfg.get("subjects_root") or "").strip()
         cfg["classisland_enabled"] = bool(self.v_lesson.get())
         cfg["classisland_auto"] = bool(self.v_lesson_auto.get())
         cfg["update_notify"] = bool(self.v_update.get())
@@ -727,6 +851,9 @@ class SettingsWindow:
         self.app._show({
             "title": "设置已保存",
             "body": ["开机自启动：%s" % ("已开启" if cfg["autostart"] else "已关闭"),
+                     "科目文件夹位置：%s" % (
+                         short_path(cfg["subjects_root"], 30)
+                         if cfg["subjects_root"] else "跟随桌面"),
                      "下载文件夹监视：%s" % ("已开启" if cfg["watch_downloads"] else "已关闭"),
                      "自动清理：%s" % ("保留 %d 天" % cfg["auto_clean_days"]
                                        if cfg["auto_clean_days"] else "关闭"),

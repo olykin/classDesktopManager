@@ -285,13 +285,26 @@ class App:
         except Exception as e:  # noqa: BLE001
             _log("打开下载文件夹失败：%r" % (e,))
 
+    def subject_root(self):
+        """科目文件夹所在的根目录（设置里自定义的位置，没设置时就是桌面）。"""
+        return config.subject_root(self.cfg)
+
     def open_subject_folder(self, subject):
-        d = os.path.join(self.desktop, subject)
+        d = os.path.join(self.subject_root(), subject)
         try:
             os.makedirs(d, exist_ok=True)
             os.startfile(d)                     # noqa: S606
         except Exception as e:  # noqa: BLE001
             _log("打开科目文件夹失败：%r" % (e,))
+
+    def open_subjects_root(self):
+        """打开科目文件夹所在的根目录（自定义位置或桌面）。"""
+        d = self.subject_root()
+        try:
+            os.makedirs(d, exist_ok=True)
+            os.startfile(d)                     # noqa: S606
+        except Exception as e:  # noqa: BLE001
+            _log("打开科目文件夹位置失败：%r" % (e,))
 
     # ============================================================ 主界面
     def open_main(self):
@@ -348,6 +361,7 @@ class App:
         if days <= 0:
             return 0, 0
         cutoff = time.time() - days * 86400
+        root = self.subject_root()
         kept, targets = [], []
         for rec in config.load_history():
             try:
@@ -358,7 +372,7 @@ class App:
             if ts >= cutoff:
                 kept.append(rec)
                 continue
-            path = os.path.join(self.desktop, str(rec.get("subject") or ""),
+            path = os.path.join(root, str(rec.get("subject") or ""),
                                 str(rec.get("name") or ""))
             try:
                 if os.path.isfile(path):
@@ -380,7 +394,7 @@ class App:
                     continue
                 if ts >= cutoff:
                     continue
-                path = os.path.join(self.desktop, str(rec.get("subject") or ""),
+                path = os.path.join(root, str(rec.get("subject") or ""),
                                     str(rec.get("name") or ""))
                 if os.path.normcase(path) in still:
                     kept.append(rec)
@@ -433,17 +447,31 @@ class App:
         self._update_busy = True
 
         def work():
+            source = self.cfg.get("update_source", "github")
             try:
-                info = update.fetch_latest(
-                    source=self.cfg.get("update_source", "github"))
+                info = update.fetch_latest(source=source)
             except Exception:  # noqa: BLE001
                 info = None
-            finally:
-                self._update_busy = False
+            # 同时看看 ClassIsland 联动插件有没有新版本
+            try:
+                plugin = update.fetch_latest_plugin(source=source)
+            except Exception:  # noqa: BLE001
+                plugin = None
+            try:
+                installed = lesson.installed_plugin_version()
+            except Exception:  # noqa: BLE001
+                installed = ""
+            plugin_new = bool(
+                plugin and installed
+                and update.is_newer_plugin(plugin["version"], installed))
+            self._update_busy = False
             cur = paths.APP_VERSION
             if info and update.is_newer(info["version"], cur):
                 self._update_info = info
-                self._ui(lambda: self._show_update_bubble(info))
+                self._ui(lambda: self._show_update_bubble(
+                    info, plugin if plugin_new else None, installed))
+            elif plugin_new:
+                self._ui(lambda: self._show_plugin_update(plugin, installed))
             elif manual:
                 self._ui(lambda: self._show_no_update(bool(info)))
 
@@ -472,7 +500,32 @@ class App:
                 win.begin_close(), self.open_url(update.RELEASE_PAGE))
                 if aid == "page" else None)
 
-    def _show_update_bubble(self, info):
+    def _show_plugin_update(self, info, installed):
+        """提醒用户更新 ClassIsland 联动插件：点「去更新」打开最新 Release 页面。"""
+        latest = str(info.get("version") or "").strip().lstrip("vV")
+        page = info.get("page") or update.plugin_page(latest)
+        spec = {
+            "title": "联动插件有新版本 v%s" % latest,
+            "body": ["已安装插件 v%s" % (installed.lstrip("vV") or "未知"),
+                     "最新插件 v%s" % latest],
+            "hint": "插件更新不会影响已归档的文件，点「去更新」打开最新下载页",
+            "buttons": [
+                {"id": "update", "text": "去更新", "kind": "primary"},
+                {"id": "later", "text": "以后再说", "kind": "ghost"},
+            ],
+            "accent": "#2F855A",
+        }
+
+        def action(aid, win):
+            if aid == "update":
+                win.begin_close()
+                self.open_url(page)
+            elif aid == "later":
+                win.begin_close()
+
+        self._show(spec, duration=self._archive_duration(20), on_action=action)
+
+    def _show_update_bubble(self, info, plugin=None, installed=""):
         notes = [ln.strip() for ln in (info.get("notes") or "").splitlines()
                  if ln.strip()]
         bullet = ""
@@ -486,6 +539,9 @@ class App:
                 "最新版本 v%s" % info["version"]]
         if bullet:
             body.append(config.short_name(bullet, 40))
+        if plugin:
+            body.append("配套插件也有新版本：v%s → v%s"
+                        % (installed, plugin.get("version", "")))
         spec = {
             "title": "发现新版本 v%s" % info["version"],
             "body": body,
@@ -504,6 +560,13 @@ class App:
                 self._spawn(self._start_update, info)
             elif aid == "later":
                 win.begin_close()
+                if plugin:
+                    # 软件更新先放一边的话，接着提醒插件更新
+                    try:
+                        self.root.after(
+                            600, lambda: self._show_plugin_update(plugin, installed))
+                    except Exception:
+                        pass
             elif aid == "never":
                 win.begin_close()
                 self.cfg["update_notify"] = False
@@ -880,7 +943,7 @@ class App:
                 "accent": "#B7791F",
             }, duration=8)
             return
-        dst_dir = os.path.join(self.desktop, subject)
+        dst_dir = os.path.join(self.subject_root(), subject)
         try:
             os.makedirs(dst_dir, exist_ok=True)
             target = self._unique_target(dst_dir, os.path.basename(src))
@@ -888,6 +951,7 @@ class App:
         except Exception as e:  # noqa: BLE001
             _log("移动失败：%r" % (e,))
             busy = isinstance(e, fsmove.MoveError) and "占用" in str(e)
+            custom = bool(config.custom_subject_root(self.cfg))
             self._show({
                 "title": "没能移过去",
                 "body": ["《%s》" % config.short_name(os.path.basename(src)),
@@ -895,12 +959,14 @@ class App:
                 "hint": ("文件还开着，关掉后再点一次就好" if busy
                          else "可以手动拖进对应文件夹"),
                 "buttons": [
-                    {"id": "open", "text": "打开桌面", "kind": "primary"},
+                    {"id": "open",
+                     "text": "打开科目位置" if custom else "打开桌面",
+                     "kind": "primary"},
                     {"id": "dismiss", "text": "知道了", "kind": "ghost"},
                 ],
                 "accent": "#C53030",
             }, duration=16, on_action=lambda aid, win: (
-                win.begin_close(), self.open_desktop())
+                win.begin_close(), self.open_subjects_root())
                 if aid == "open" else None)
             return
 
@@ -1066,7 +1132,7 @@ class App:
         fail = 0
         for full, name, subject, _origin in items:
             try:
-                dst_dir = os.path.join(self.desktop, subject)
+                dst_dir = os.path.join(self.subject_root(), subject)
                 os.makedirs(dst_dir, exist_ok=True)
                 target = self._unique_target(dst_dir, name)
                 fsmove.move(full, target, log=_log)
@@ -1094,17 +1160,21 @@ class App:
             body = ["没有可以自动归档的文件"]
         if fail:
             body.append("有 %d 个没能移动" % fail)
+        custom = bool(config.custom_subject_root(self.cfg))
         self._show({
             "title": "批量归档完成",
             "body": body,
-            "hint": "打开桌面可以检查一下",
+            "hint": ("打开科目文件夹位置可以检查一下" if custom
+                     else "打开桌面可以检查一下"),
             "buttons": [
-                {"id": "open", "text": "打开桌面", "kind": "primary"},
+                {"id": "open",
+                 "text": "打开科目位置" if custom else "打开桌面",
+                 "kind": "primary"},
                 {"id": "dismiss", "text": "好", "kind": "ghost"},
             ],
             "accent": "#2F855A",
         }, duration=12, on_action=lambda aid, win: (
-            win.begin_close(), self.open_desktop())
+            win.begin_close(), self.open_subjects_root())
             if aid == "open" else None)
 
     # ============================================================ 首启动

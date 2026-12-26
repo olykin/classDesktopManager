@@ -33,9 +33,9 @@ def center(win, w, h, bias=3):
 BG = "#EEF2F7"
 CARD = "#FFFFFF"
 SOFT = "#F8FAFC"
-BORDER = "#DCE3EC"
+BORDER = "#D0DAE7"
 TEXT = "#1F2937"
-MUTED = "#6B7280"
+MUTED = "#4B586B"
 ACCENT = "#2B6CB0"
 ACCENT_D = "#22518A"
 OK = "#2F855A"
@@ -46,6 +46,23 @@ FONT = "Microsoft YaHei UI"
 
 def font(size, bold=False):
     return (FONT, size, "bold") if bold else (FONT, size)
+
+
+def dither_rgb(img, sigma=0.9):
+    """给 8 位渐变图加一点随机抖动（幅度在 ±1 个色阶以内）。
+
+    平滑渐变直接量化到 8 位会出现一圈圈的色阶条纹，看起来发灰发糊；
+    量化后叠上半级左右的抖动，色带被打散成肉眼几乎看不见的细噪点，
+    渐变过渡就会顺滑很多。
+    """
+    from PIL import Image, ImageChops
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    noise = Image.merge("RGB", (
+        Image.effect_noise(img.size, sigma),
+        Image.effect_noise(img.size, sigma),
+        Image.effect_noise(img.size, sigma)))
+    return ImageChops.add(img, noise, scale=1.0, offset=-128)
 
 
 def short_path(path, keep=34):

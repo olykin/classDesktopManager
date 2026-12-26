@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
 from . import paths, update
 from .uishared import (
-    ACCENT, ACCENT_D, FONT, S, font, px,
+    ACCENT, ACCENT_D, FONT, S, dither_rgb, font, px,
 )
 
 # ---------------------------------------------------------------- 配色
@@ -31,14 +31,14 @@ PANEL_TOP = "#DCEAFA"
 PANEL_BOT = "#C6DDF6"
 PANEL_LINE = "#CFE0F3"
 INK = "#1B2B43"
-SUB = "#5C6E88"
-LINE = "#E1E9F4"
+SUB = "#4C5E79"
+LINE = "#D9E3F0"
 CARD = "#FFFFFF"
 BLUE = "#2B6CB0"
 BLUE_HOVER = "#3380C8"
 BLUE_PRESS = "#22518A"
 MINT = "#2F855A"
-MUTED = "#8A99AE"
+MUTED = "#66768D"
 WARN = "#B7791F"
 
 W = px(920)
@@ -65,6 +65,17 @@ LICENSE_TEXT = (
 )
 
 FALLBACK_NOTES = [
+    ("v2.0.3", "2026-12-26", [
+        "科目文件夹现在可以自己选位置了，不用非得放桌面。",
+        "打开「设置 → 文件与科目」，在「科目文件夹」旁边点「更改…」选个位置，"
+        "点「改回桌面」就能恢复原样。归档、提醒和选文件夹的窗口都会跟着新位置走，"
+        "主界面右上角也多了「打开科目位置」。",
+        "课程联动页的「去下载最新插件」现在指向最新的插件 Release。装了插件的话，"
+        "这里会显示当前版本，有新版本时标橙，检查更新时也会弹气泡提醒。",
+        "首次引导页去掉了人物立绘，只留文字、卡片和背景。",
+        "说明文字和卡片描边加深了一点，主界面侧栏和引导页的渐变重新画过，"
+        "不再有一圈圈的色带。",
+    ]),
     ("v1.9.0", "2026-11-28", [
         "内置覆盖更新：发现新版本可一键下载并自动替换",
         "英语课优先归档到桌面上已有的 English 文件夹",
@@ -404,13 +415,11 @@ class OobeWindow:
         from PIL import ImageChops
         panel.putalpha(ImageChops.multiply(alpha, edge))
         bg = Image.alpha_composite(bg.convert("RGBA"), panel).convert("RGB")
+        # 渐变和光斑量化到 8 位后会有色阶条纹，加细微抖动让过渡更平滑
+        bg = dither_rgb(bg)
         self._bg_photo = ImageTk.PhotoImage(bg)
         self._photos.append(self._bg_photo)
         self.canvas.create_image(0, 0, image=self._bg_photo, anchor="nw")
-
-        # 人物：主立绘 + 右侧探头的小人
-        self._place_character(px(336), H - px(2), px(404), px(18), 0)
-        self._place_character(px(128), H - px(10), px(128), px(-232), 1)
 
         # 星点装饰
         self._stars = []
@@ -426,32 +435,7 @@ class OobeWindow:
 
     @staticmethod
     def _mix(c1, c2, t):
-        return tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
-
-    def _place_character(self, area_w, bottom, height, offset_x, which):
-        cid = "teacher_nene" if which == 0 else "teacher_f"
-        files = paths.character_files(cid) or []
-        if not files:
-            return
-        try:
-            im = Image.open(files[0]).convert("RGBA")
-        except Exception:
-            return
-        ratio = height / float(im.height)
-        nw = max(1, int(im.width * ratio))
-        im = im.resize((nw, height), Image.LANCZOS)
-        photo = ImageTk.PhotoImage(im)
-        self._photos.append(photo)
-        x = W - area_w + offset_x
-        y = bottom - height
-        item = self.canvas.create_image(x, y, image=photo, anchor="nw")
-        if which == 0:
-            self._char_item = item
-            self._char_base = (x, y)
-            self._char_h = height
-        else:
-            self._char2_item = item
-            self._char2_base = (x, y)
+        return tuple(int(round(c1[i] + (c2[i] - c1[i]) * t)) for i in range(3))
 
     # ------------------------------------------------------------ 顶栏
     def _build_header(self):
@@ -946,14 +930,6 @@ class OobeWindow:
         except Exception:
             t = 0
         try:
-            if hasattr(self, "_char_item"):
-                x, y = self._char_base
-                dy = math.sin(t * 1.15) * px(4)
-                self.canvas.coords(self._char_item, x, y + dy)
-            if hasattr(self, "_char2_item"):
-                x, y = self._char2_base
-                dy = math.sin(t * 1.45 + 1.2) * px(5)
-                self.canvas.coords(self._char2_item, x, y + dy)
             for i, (item, sx, sy, r) in enumerate(self._stars):
                 dy = math.sin(t * 1.6 + i * 0.9) * px(3)
                 self.canvas.coords(item, sx - r, sy - r + dy,

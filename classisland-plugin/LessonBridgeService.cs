@@ -98,6 +98,9 @@ public sealed class LessonBridgeService : IHostedService, IDisposable
                 // 插件设置页维护的两项配置：不归档的科目 + 自动一键归档时间（空字符串=关闭）。
                 excludedSubjects = PluginSettingsStore.SnapshotExcludedSubjects(),
                 autoArchiveTime = PluginSettingsStore.SnapshotAutoArchiveTime(),
+                // 供 classDesktopManager 判断「插件有没有新版本」：当前插件版本 + 安装目录。
+                pluginVersion = ResolvePluginVersion(),
+                pluginDir = ResolvePluginDir(),
             };
 
             var json = JsonSerializer.Serialize(payload,
@@ -117,6 +120,62 @@ public sealed class LessonBridgeService : IHostedService, IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "写入课程状态失败");
+        }
+    }
+
+    private static string ResolvePluginDir()
+    {
+        try
+        {
+            return Path.GetDirectoryName(typeof(LessonBridgeService).Assembly.Location) ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// 当前插件版本：优先读插件目录里 manifest.yml 的 version（ClassIsland 安装插件时
+    /// 会原样保留它），读不到时退回程序集版本。
+    /// </summary>
+    private static string ResolvePluginVersion()
+    {
+        try
+        {
+            var dir = ResolvePluginDir();
+            if (!string.IsNullOrEmpty(dir))
+            {
+                var manifest = Path.Combine(dir, "manifest.yml");
+                if (File.Exists(manifest))
+                {
+                    foreach (var line in File.ReadLines(manifest))
+                    {
+                        var trimmed = line.Trim();
+                        if (trimmed.StartsWith("version:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var value = trimmed.Substring("version:".Length).Trim().Trim('"', '\'');
+                            if (value.Length > 0)
+                            {
+                                return value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 清单读不到就退回程序集版本
+        }
+
+        try
+        {
+            return typeof(LessonBridgeService).Assembly.GetName().Version?.ToString() ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
         }
     }
 

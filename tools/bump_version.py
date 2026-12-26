@@ -9,11 +9,13 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import sys
 
-P1 = r"D:\tixing\src\dsr\paths.py"
-P2 = r"D:\tixing\tools\version_info.txt"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+P1 = os.path.join(ROOT, "src", "dsr", "paths.py")
+P2 = os.path.join(ROOT, "tools", "version_info.txt")
 
 
 def main():
@@ -37,7 +39,7 @@ def main():
     t2 = re.sub(r"FileVersion',\s*u?'[^']*'", "FileVersion', u'%s.0'" % new, t2)
     t2 = re.sub(r"ProductVersion',\s*u?'[^']*'",
                 "ProductVersion', u'%s.0'" % new, t2)
-    io.open(P2, "w", encoding="utf-8", newline="\r\n").write(t2)
+    io.open(P2, "w", encoding="utf-8", newline="\n").write(t2)
     print("version_info.txt:", "ok" if t2 != t else "unchanged")
     return 0
 
