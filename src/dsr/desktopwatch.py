@@ -109,7 +109,12 @@ class DesktopWatcher(threading.Thread):
             self.interval = max(0.3, float(interval))
 
     def rescan(self, desktop_path=None):
-        """重新建立基线（切桌面路径 / 恢复监控 / 归档完成后调用）。"""
+        """重新建立基线并清空待上报队列。
+
+        只应在切换监视目录时调用（:meth:`set_desktop`）；归档/移动单个文件后
+        只能用 :meth:`acknowledge` / :meth:`register_reminder` 处理那一个文件，
+        否则会把刚到、还在等待稳定的其他文件误记为已知而漏提醒。
+        """
         with self._lock:
             if desktop_path:
                 self.desktop_path = desktop_path

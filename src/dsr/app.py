@@ -355,21 +355,6 @@ class App:
                 self._archive_cond.wait(min(remaining, 0.2))
         return True
 
-    def _rescan_watchers(self, src=None):
-        """归档成功后只重建来源目录对应监视器的基线，避免把其他目录正在复制的文件计时清零。"""
-        for w in (self.watcher, self.dl_watcher):
-            if not w:
-                continue
-            try:
-                if src is not None:
-                    src_dir = os.path.dirname(os.path.abspath(src))
-                    w_dir = os.path.abspath(w.desktop_path or "")
-                    if os.path.normcase(src_dir) != os.path.normcase(w_dir):
-                        continue
-                w.rescan()
-            except Exception as e:  # noqa: BLE001
-                _log("重建监视基线失败：%r" % (e,))
-
     def _acknowledge_source(self, src):
         """告知来源目录的监视器：这个文件已经归档处理过，只影响这一个文件。"""
         name = os.path.basename(src)
