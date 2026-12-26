@@ -219,67 +219,6 @@ def _winhttp_get(url, headers, timeout, sink, max_bytes):
             body = None if sink is not None else b"".join(chunks)
             return int(status.value), body, final
         raise OSError("重定向次数过多")
-        hdr = "".join("%s: %s\r\n" % (k, v) for k, v in (headers or {}).items())
-        final = url
-        for _hop in range(_WINHTTP_MAX_REDIRECTS + 1):
-            scheme, host, port, path = _split_url(final)
-            flags = _WINHTTP_FLAG_SECURE if scheme == "https" else 0
-            req = w.WinHttpOpenRequest(conn, "GET", path, None, None, None, flags)
-            if not req:
-                raise OSError("WinHttpOpenRequest 失败")
-            try:
-                w.WinHttpSetOption(req, _WINHTTP_OPTION_DISABLE_FEATURE,
-                                   ctypes.byref(_api.disable),
-                                   ctypes.sizeof(_api.disable))
-            except Exception:
-                pass
-            if not w.WinHttpSendRequest(req, hdr or None, len(hdr), None, 0, 0, 0):
-                raise OSError("WinHttpSendRequest 失败：%s" % ctypes.get_last_error())
-            if not w.WinHttpReceiveResponse(req, None):
-                raise OSError("WinHttpReceiveResponse 失败：%s" % ctypes.get_last_error())
-            status = wintypes.DWORD(0)
-            slen = wintypes.DWORD(4)
-            w.WinHttpQueryHeaders(req, _WINHTTP_QUERY_STATUS_CODE
-                                  | _WINHTTP_QUERY_FLAG_NUMBER, None,
-                                  ctypes.byref(status), ctypes.byref(slen), None)
-            if int(status.value) in (301, 302, 303, 307, 308):
-                nxt = _redirect_target(final, _query_location(w, req))
-                w.WinHttpCloseHandle(req)
-                req = None
-                if not nxt or nxt == final:
-                    raise OSError("重定向地址无效")
-                final = nxt
-                if host.lower() != _split_url(final)[1].lower():
-                    # 跨域重定向（如 Release 资源跳到 objects.githubusercontent.com）：
-                    # 重新建连接；跨域时不带自定义头，和浏览器的做法一致
-                    w.WinHttpCloseHandle(conn)
-                    conn = None
-                    _s2, host2, port2, _p2 = _split_url(final)
-                    conn = w.WinHttpConnect(session, host2, port2, 0)
-                    if not conn:
-                        raise OSError("WinHttpConnect 失败")
-                    hdr = ""
-                continue
-            chunks = []
-            total = 0
-            buf = ctypes.create_string_buffer(256 * 1024)
-            while True:
-                got = wintypes.DWORD(0)
-                if not w.WinHttpReadData(req, buf, len(buf), ctypes.byref(got)):
-                    raise OSError("WinHttpReadData 失败：%s" % ctypes.get_last_error())
-                if got.value == 0:
-                    break
-                total += got.value
-                if total > max_bytes:
-                    raise OSError("响应过大")
-                piece = buf.raw[:got.value]
-                if sink is not None:
-                    sink.write(piece)
-                else:
-                    chunks.append(piece)
-            body = None if sink is not None else b"".join(chunks)
-            return int(status.value), body, final
-        raise OSError("重定向次数过多")
     finally:
         for h in (req, conn, session):
             if h:
@@ -297,10 +236,14 @@ def _urllib_get(url, headers, timeout, sink, max_bytes):
         status = int(getattr(resp, "status", 200) or 200)
         final = resp.geturl() or url
         if sink is not None:
+            total = 0
             while True:
                 piece = resp.read(256 * 1024)
                 if not piece:
                     break
+                total += len(piece)
+                if total > max_bytes:
+                    raise OSError("响应过大")
                 sink.write(piece)
             return status, None, final
         data = resp.read(max_bytes + 1)
