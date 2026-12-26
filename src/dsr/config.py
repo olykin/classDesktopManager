@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import time
+import uuid
 
 from . import paths
 
@@ -181,14 +182,53 @@ def load():
         return cfg
 
 
+REPLACE_RETRY_TIMES = 25   # os.replace 遇到瞬时占用（WinError 5/32/33）时的最多尝试次数（退避总计约 1.2 秒）
+
+
+def _atomic_write_json(path, data, indent=None):
+    """原子写 JSON：先写同目录下本线程独有的临时文件并落盘，再 os.replace 整体替换。
+
+    读方（主界面、其他线程、异常退出后重启）永远只会看到完整的旧文件或完整的新文件，
+    不会读到写了一半的配置 / 历史记录。失败时清理临时文件并抛出原异常。
+
+    Windows 上如果恰好有别的进程（或另一个程序实例、备份/杀毒工具）正打开着目标文件，
+    os.replace 会短暂报「拒绝访问 / 正在使用」。这里对这类瞬时占用做几次退避重试；
+    仍然失败才抛出，旧文件保持原样。
+    """
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = "%s.tmp-%d-%d-%s" % (path, os.getpid(), threading.get_ident(),
+                               uuid.uuid4().hex[:8])
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        for attempt in range(REPLACE_RETRY_TIMES):
+            try:
+                os.replace(tmp, path)
+                break
+            except OSError as exc:
+                transient = getattr(exc, "winerror", None) in (5, 32, 33)
+                if not transient or attempt == REPLACE_RETRY_TIMES - 1:
+                    raise
+                time.sleep(0.004 * (attempt + 1))
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save(cfg):
     with _LOCK:
-        path = paths.config_path()
-        tmp = path + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
+            _atomic_write_json(paths.config_path(), cfg, indent=2)
             return True, ""
         except Exception as e:  # noqa: BLE001
             return False, str(e)
@@ -406,15 +446,16 @@ def _tokens(name):
 
 
 def load_history():
-    p = paths.history_path()
-    if not os.path.isfile(p):
-        return []
-    try:
-        with open(p, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    with _LOCK:
+        p = paths.history_path()
+        if not os.path.isfile(p):
+            return []
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
 
 
 def append_history(name, subject, limit=300, ts=None):
@@ -425,9 +466,8 @@ def append_history(name, subject, limit=300, ts=None):
         if len(hist) > limit:
             hist = hist[-limit:]
         try:
-            with open(paths.history_path(), "w", encoding="utf-8") as f:
-                json.dump(hist, f, ensure_ascii=False, indent=1)
-        except Exception:
+            _atomic_write_json(paths.history_path(), hist, indent=1)
+        except Exception:  # noqa: BLE001
             pass
 
 
@@ -435,8 +475,7 @@ def rewrite_history(records):
     """整体写回历史记录（清理旧文件后使用）。"""
     with _LOCK:
         try:
-            with open(paths.history_path(), "w", encoding="utf-8") as f:
-                json.dump(list(records), f, ensure_ascii=False, indent=1)
+            _atomic_write_json(paths.history_path(), list(records), indent=1)
             return True
         except Exception:
             return False

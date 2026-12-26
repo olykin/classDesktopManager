@@ -27,12 +27,19 @@ from .uithread import UiThread
 
 CORNERS = {"br": "右下角", "bl": "左下角", "tr": "右上角", "tl": "左上角"}
 
+_LOG_LOCK = threading.Lock()
+
+
+class _SourceGone(Exception):
+    """待归档的源文件在开始处理前就已经不存在。"""
+
 
 def _log(msg):
     try:
         line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
-        with open(paths.log_path(), "a", encoding="utf-8") as f:
-            f.write(line)
+        with _LOG_LOCK:
+            with open(paths.log_path(), "a", encoding="utf-8") as f:
+                f.write(line)
     except Exception:
         pass
     try:
@@ -70,10 +77,17 @@ class App:
         self._update_busy = False
         self._last_clean = 0.0     # 上次自动清理时间
         self._ci_auto_day = ""     # ClassIsland 自动归档已触发的日期
+        # 归档并发控制：正在归档的源文件登记表 + 条件变量（退出前等待归档安全结束）
+        self._archive_cond = threading.Condition(threading.RLock())
+        self._archiving = {}       # normcase(源路径) -> {"event": Event}
 
     # =============================================================== 启动
     def start(self):
         _log("启动：桌面目录 = %s" % self.desktop)
+        try:
+            self._cleanup_stale_parts()
+        except Exception as e:  # noqa: BLE001
+            _log("清理遗留临时文件失败：%r" % (e,))
         self._start_ui_thread()
         self._start_watcher()
         self._sync_downloads_watcher()
@@ -196,6 +210,11 @@ class App:
                 self.dl_watcher.stop()
         except Exception:
             pass
+        # 不打断正在进行的归档：等它安全结束（校验、发布或回滚）后再退出
+        try:
+            self._wait_archives_done(8.0)
+        except Exception:
+            pass
         try:
             if self.ui_thread and self.ui_thread.ready.is_set():
                 if self.bubbles is not None:
@@ -239,6 +258,108 @@ class App:
             fn(*a, **kw)
         except Exception:
             _log(traceback.format_exc())
+
+    # ============================================================ 归档协调
+    def _cleanup_stale_parts(self):
+        """启动时清理上次异常退出遗留的 .cdmpart 临时分片（只清足够旧且当前无人写入的）。"""
+        root = self.subject_root()
+        dirs = [root]
+        for entry in (self.cfg.get("subjects") or []):
+            name = entry.get("name") if isinstance(entry, dict) else entry
+            if name:
+                dirs.append(os.path.join(root, str(name)))
+        removed = fsmove.cleanup_stale_parts(dirs, log=_log)
+        if removed:
+            _log("启动清理：删除 %d 个遗留临时文件" % removed)
+        return removed
+
+    def _claim_source(self, src):
+        """登记「该源文件正在归档」。返回 (登记项, 归一化键)；已有人在处理则登记项为 None。"""
+        key = os.path.normcase(os.path.abspath(src))
+        with self._archive_cond:
+            if key in self._archiving:
+                return None, key
+            entry = {"event": threading.Event()}
+            self._archiving[key] = entry
+            return entry, key
+
+    def _release_source(self, key, entry):
+        with self._archive_cond:
+            if self._archiving.get(key) is entry:
+                self._archiving.pop(key, None)
+            entry["event"].set()
+            self._archive_cond.notify_all()
+
+    def _is_archiving(self, src):
+        key = os.path.normcase(os.path.abspath(src))
+        with self._archive_cond:
+            return key in self._archiving
+
+    def _wait_archives_done(self, timeout=10.0):
+        """等待所有正在进行的归档结束；超时返回 False。"""
+        deadline = time.time() + float(timeout)
+        with self._archive_cond:
+            while self._archiving:
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return False
+                self._archive_cond.wait(min(remaining, 0.2))
+        return True
+
+    def _rescan_watchers(self, src=None):
+        """归档成功后只重建来源目录对应监视器的基线，避免把其他目录正在复制的文件计时清零。"""
+        for w in (self.watcher, self.dl_watcher):
+            if not w:
+                continue
+            try:
+                if src is not None:
+                    src_dir = os.path.dirname(os.path.abspath(src))
+                    w_dir = os.path.abspath(w.desktop_path or "")
+                    if os.path.normcase(src_dir) != os.path.normcase(w_dir):
+                        continue
+                w.rescan()
+            except Exception as e:  # noqa: BLE001
+                _log("重建监视基线失败：%r" % (e,))
+
+    def _acknowledge_source(self, src):
+        """告知来源目录的监视器：这个文件已经归档处理过，只影响这一个文件。"""
+        name = os.path.basename(src)
+        src_dir = os.path.dirname(os.path.abspath(src))
+        for w in (self.watcher, self.dl_watcher):
+            if not w:
+                continue
+            try:
+                w_dir = os.path.abspath(w.desktop_path or "")
+                if os.path.normcase(src_dir) == os.path.normcase(w_dir):
+                    w.acknowledge(name)
+            except Exception as e:  # noqa: BLE001
+                _log("登记已处理文件失败：%r" % (e,))
+
+    def _archive_one(self, src, subject):
+        """无界面副作用的安全归档入口（供单文件 / 批量 / 手动检测共用）。
+
+        返回 (ok, target, error, gone)：gone=True 表示源文件一开始就不存在。
+        这里不加锁登记；调用方必须先用 :meth:`_claim_source` 认领该源文件。
+        """
+        src = os.path.abspath(src)
+        if not os.path.lexists(src):
+            return False, None, _SourceGone(os.path.basename(src)), True
+        try:
+            dst_dir = os.path.join(self.subject_root(), subject)
+            target = fsmove.archive_to(src, dst_dir, os.path.basename(src), log=_log)
+        except Exception as e:  # noqa: BLE001
+            gone = isinstance(e, fsmove.MoveError) and getattr(e, "kind", "") == "missing"
+            _log("归档失败：%s -> %s：%r" % (src, subject, e))
+            return False, None, e, gone
+        try:
+            # 历史里记录真正发布后的文件名（重名顺延时是「名字 (2).pdf」），
+            # 这样自动清理按历史去回收时指向的才是同一个文件。
+            config.append_history(os.path.basename(target), subject)
+        except Exception as e:  # noqa: BLE001
+            _log("写归档历史失败（文件已归档成功）：%r" % (e,))
+        _log("已移动：%s -> %s" % (src, target))
+        self._acknowledge_source(src)
+        return True, target, None, False
 
     # ============================================================ 托盘命令
     def _on_tray_command(self, cmd):
@@ -662,12 +783,13 @@ class App:
         if self._closing:
             return
         now = time.time()
-        if now - self._recent.get(path, 0) < 30:
-            return
-        self._recent[path] = now
-        if len(self._recent) > 200:
-            for k in sorted(self._recent, key=self._recent.get)[:100]:
-                self._recent.pop(k, None)
+        with self._archive_cond:
+            if now - self._recent.get(path, 0) < 30:
+                return
+            self._recent[path] = now
+            if len(self._recent) > 200:
+                for k in sorted(self._recent, key=self._recent.get)[:100]:
+                    self._recent.pop(k, None)
         self._detect_q.put((path, size, mtime, origin))
 
     def _detect_loop(self):
@@ -931,64 +1053,64 @@ class App:
         self._spawn(self._move_file, src, subject, origin)
 
     def _unique_target(self, dst_dir, filename):
-        target = os.path.join(dst_dir, filename)
-        if not os.path.exists(target):
-            return target
-        stem, ext = os.path.splitext(filename)
-        for i in range(2, 1000):
-            cand = os.path.join(dst_dir, "%s (%d)%s" % (stem, i, ext))
-            if not os.path.exists(cand):
-                return cand
-        return target
+        """返回第一个不冲突的候选目标路径（只做查询；发布由 fsmove 原子完成）。"""
+        return fsmove.unique_target(dst_dir, filename)
 
-    def _move_file(self, src, subject, origin=""):
+    @staticmethod
+    def _short_reason(err, limit=120):
+        text = str(err) or err.__class__.__name__
+        if len(text) > limit:
+            text = text[:limit - 1] + "…"
+        return text
+
+    def _show_source_gone_bubble(self, src, origin=""):
         where = "下载文件夹" if origin == "下载" else "桌面"
-        if not os.path.exists(src):
-            self._show({
-                "title": "咦，文件不见了",
-                "body": ["《%s》已经不在%s里了。" % (config.short_name(
-                    os.path.basename(src)), where)],
-                "hint": "可能已经被移动或删除",
-                "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
-                "accent": "#B7791F",
-            }, duration=8)
-            return
-        dst_dir = os.path.join(self.subject_root(), subject)
-        try:
-            os.makedirs(dst_dir, exist_ok=True)
-            target = self._unique_target(dst_dir, os.path.basename(src))
-            fsmove.move(src, target, log=_log)
-        except Exception as e:  # noqa: BLE001
-            _log("移动失败：%r" % (e,))
-            busy = isinstance(e, fsmove.MoveError) and "占用" in str(e)
-            custom = bool(config.custom_subject_root(self.cfg))
-            self._show({
-                "title": "没能移过去",
-                "body": ["《%s》" % config.short_name(os.path.basename(src)),
-                         "目标：%s" % subject, "原因：%s" % e],
-                "hint": ("文件还开着，关掉后再点一次就好" if busy
-                         else "可以手动拖进对应文件夹"),
-                "buttons": [
-                    {"id": "open",
-                     "text": "打开科目位置" if custom else "打开桌面",
-                     "kind": "primary"},
-                    {"id": "dismiss", "text": "知道了", "kind": "ghost"},
-                ],
-                "accent": "#C53030",
-            }, duration=16, on_action=lambda aid, win: (
-                win.begin_close(), self.open_subjects_root())
-                if aid == "open" else None)
-            return
+        self._show({
+            "title": "咦，文件不见了",
+            "body": ["《%s》已经不在%s里了。" % (config.short_name(
+                os.path.basename(src)), where)],
+            "hint": "可能已经被移动或删除",
+            "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+            "accent": "#B7791F",
+        }, duration=8)
 
-        config.append_history(os.path.basename(src), subject)
-        if self.watcher:
-            self.watcher.rescan()
-        if self.dl_watcher:
-            self.dl_watcher.rescan()
-        _log("已移动：%s -> %s" % (src, target))
+    def _show_move_error_bubble(self, src, subject, err):
+        kind = getattr(err, "kind", "") if isinstance(err, fsmove.MoveError) else ""
+        busy = isinstance(err, fsmove.MoveError) and (
+            kind == "busy" or "被其他程序占用" in str(err) or "正被其他程序占用" in str(err))
+        if busy:
+            hint = "文件还开着，关掉后再点一次就好"
+        elif kind == "disk_full":
+            hint = "目标磁盘空间不足，清理后再点一次就好"
+        elif kind == "exists":
+            hint = "目标位置已有同名文件，已拒绝覆盖，原文件没有动"
+        elif kind == "changed":
+            hint = "文件刚被改动，等它保存完再点一次就好"
+        else:
+            hint = "原文件已保留，排除原因后再试一次就好"
+        custom = bool(config.custom_subject_root(self.cfg))
+        self._show({
+            "title": "没能移过去",
+            "body": ["《%s》" % config.short_name(os.path.basename(src)),
+                     "目标：%s" % subject,
+                     "原因：%s" % self._short_reason(err)],
+            "hint": hint,
+            "buttons": [
+                {"id": "open",
+                 "text": "打开科目位置" if custom else "打开桌面",
+                 "kind": "primary"},
+                {"id": "dismiss", "text": "知道了", "kind": "ghost"},
+            ],
+            "accent": "#C53030",
+        }, duration=16, on_action=lambda aid, win: (
+            win.begin_close(), self.open_subjects_root())
+            if aid == "open" else None)
+
+    def _show_move_done_bubble(self, src, target, subject):
+        final_name = os.path.basename(target)
         self._show({
             "title": "搞定啦！",
-            "body": ["《%s》" % config.short_name(os.path.basename(src)),
+            "body": ["《%s》" % config.short_name(final_name),
                      "已经放进「%s」文件夹。" % subject],
             "hint": "点下面的按钮可以打开看看",
             "buttons": [
@@ -999,6 +1121,23 @@ class App:
         }, duration=9, on_action=lambda aid, win: (
             win.begin_close(), self.open_subject_folder(subject))
             if aid == "open" else None)
+
+    def _move_file(self, src, subject, origin=""):
+        """单文件归档：同一源文件同一时刻只允许一个线程处理，重复触发直接跳过。"""
+        entry, key = self._claim_source(src)
+        if entry is None:
+            _log("归档进行中，跳过重复触发：%s" % src)
+            return
+        try:
+            ok, target, err, gone = self._archive_one(src, subject)
+        finally:
+            self._release_source(key, entry)
+        if ok:
+            self._show_move_done_bubble(src, target, subject)
+        elif gone:
+            self._show_source_gone_bubble(src, origin)
+        else:
+            self._show_move_error_bubble(src, subject, err)
 
     # ============================================================ 立即检测
     def _paused_bubble(self):
@@ -1140,36 +1279,40 @@ class App:
     def _archive_all(self, items, unknown=None, then_pick=None):
         done = 0
         fail = 0
+        skipped = 0
         for full, name, subject, _origin in items:
+            entry, key = self._claim_source(full)
+            if entry is None:
+                skipped += 1
+                _log("归档进行中，跳过重复触发：%s" % full)
+                continue
             try:
-                dst_dir = os.path.join(self.subject_root(), subject)
-                os.makedirs(dst_dir, exist_ok=True)
-                target = self._unique_target(dst_dir, name)
-                fsmove.move(full, target, log=_log)
-                config.append_history(name, subject)
+                ok, _target, _err, gone = self._archive_one(full, subject)
+            finally:
+                self._release_source(key, entry)
+            if ok:
                 done += 1
-            except Exception as e:  # noqa: BLE001
-                _log("归档失败 %s：%r" % (name, e))
+            elif gone:
+                skipped += 1
+            else:
                 fail += 1
-        if self.watcher:
-            self.watcher.rescan()
-        if self.dl_watcher:
-            self.dl_watcher.rescan()
         if unknown and then_pick:
             # 还有认不出的文件：交给「选择文件夹」流程继续收尾
             self._ui(lambda: then_pick(
                 unknown,
-                on_done=lambda: self._archive_summary(done, fail)))
+                on_done=lambda: self._archive_summary(done, fail, skipped)))
             return
-        self._archive_summary(done, fail)
+        self._archive_summary(done, fail, skipped)
 
-    def _archive_summary(self, done, fail):
+    def _archive_summary(self, done, fail, skipped=0):
         if done:
             body = ["成功归档 %d 个文件" % done]
         else:
             body = ["没有可以自动归档的文件"]
         if fail:
             body.append("有 %d 个没能移动" % fail)
+        if skipped:
+            body.append("有 %d 个已处理过或已不在，自动跳过" % skipped)
         custom = bool(config.custom_subject_root(self.cfg))
         self._show({
             "title": "批量归档完成",
