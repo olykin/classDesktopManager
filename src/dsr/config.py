@@ -177,12 +177,7 @@ def _merge_defaults(data):
 def _notice_log(msg):
     """把配置损坏/备份这类需要留痕的信息追加到 app.log（失败也不影响启动）。"""
     try:
-        p = paths.log_path()
-        folder = os.path.dirname(p)
-        if folder:
-            os.makedirs(folder, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+        paths.append_log("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
     except Exception:
         pass
 

@@ -39,8 +39,7 @@ def _log(msg):
     try:
         line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
         with _LOG_LOCK:
-            with open(paths.log_path(), "a", encoding="utf-8") as f:
-                f.write(line)
+            paths.append_log(line)
     except Exception:
         pass
     try:

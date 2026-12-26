@@ -7,11 +7,16 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 
 APP_ID = "classDesktopManager"
 APP_NAME = "classDesktopManager"
 APP_VERSION = "2.0.4"
 APP_DIR_NAME = "classDesktopManager"   # %APPDATA% 下的目录名（ASCII 更安全）
+
+LOG_MAX_BYTES = 1024 * 1024    # 单个 app.log 超过 1 MB 就轮转
+LOG_BACKUP_COUNT = 3           # 保留最近 3 份历史：app.log.1（最新）… app.log.3
+_log_lock = threading.Lock()
 
 
 def is_frozen():
@@ -46,6 +51,48 @@ def config_path():
 
 def log_path():
     return os.path.join(appdata_dir(), "app.log")
+
+
+def append_log(text, path=None, max_bytes=None, backups=None):
+    """追加写入日志，文件超过上限时按大小轮转。
+
+    轮转规则：写这一条之前如果 app.log 的大小加上本条会超过 max_bytes，
+    就删掉最旧的一份，把 app.log.N-1 … .1 依次后移，再把 app.log 改名为 .1，
+    然后新建 app.log 写入本条。只保留最近 ``backups`` 份历史文件。
+    轮转本身失败（例如文件被杀毒软件占用）时照常追加，不丢日志。
+    """
+    if path is None:
+        path = log_path()
+    if max_bytes is None:
+        max_bytes = LOG_MAX_BYTES
+    if backups is None:
+        backups = LOG_BACKUP_COUNT
+    data = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+    with _log_lock:
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        if size > 0 and size + len(data) > max_bytes:
+            try:
+                if backups <= 0:
+                    os.remove(path)
+                else:
+                    oldest = "%s.%d" % (path, backups)
+                    if os.path.exists(oldest):
+                        os.remove(oldest)
+                    for i in range(backups - 1, 0, -1):
+                        src = "%s.%d" % (path, i)
+                        if os.path.exists(src):
+                            os.replace(src, "%s.%d" % (path, i + 1))
+                    os.replace(path, "%s.1" % path)
+            except OSError:
+                pass
+        with open(path, "ab") as f:
+            f.write(data)
 
 
 def history_path():

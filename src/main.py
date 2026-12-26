@@ -29,9 +29,8 @@ def _boot_log(msg):
     try:
         d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                          "classDesktopManager")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "app.log"), "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+        paths.append_log("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg),
+                         path=os.path.join(d, "app.log"))
     except Exception:
         pass
 
@@ -47,8 +46,7 @@ def _die(msg, code=1):
     except Exception:
         pass
     try:
-        with open(paths.log_path(), "a", encoding="utf-8") as f:
-            f.write(msg + "\n")
+        paths.append_log(msg + "\n")
     except Exception:
         pass
     sys.exit(code)
@@ -70,10 +68,7 @@ def main(argv=None):
             note = ("已有实例在运行，已请它打开主界面。"
                     if ok else "已有实例在运行，本次启动退出。")
         try:
-            log_path = paths.log_path()
-            os.makedirs(os.path.dirname(log_path), exist_ok=True)
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write(note + "\n")
+            paths.append_log(note + "\n")
         except Exception:
             pass
         return 0
