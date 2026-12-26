@@ -958,7 +958,7 @@ class App:
 
         src_drive = None
         if source == "桌面" and mode in ("smart", "usb"):
-            found = usbscan.find_source(name, size)
+            found = usbscan.find_source(name, size, mtime)
             src_drive = found[0] if found else None
         from_usb = bool(src_drive)
 
