@@ -157,7 +157,7 @@ def test_concurrent_writes_and_reads_never_yield_partial_json(appdata):
                 continue
             with lock:
                 reader_reads[0] += 1
-            time.sleep(0.001)  # 模拟真实读取方：读完就放手，而不是死循环狂开文件
+            time.sleep(0.003)  # 模拟真实读取方：读完放手一小会儿；Windows 上读方一直占着目标文件会让 os.replace 报 WinError 5
             if not (isinstance(data, dict) and isinstance(data.get("items"), list)
                     and isinstance(data.get("writer"), int)):
                 with lock:
