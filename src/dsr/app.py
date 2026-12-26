@@ -28,6 +28,7 @@ from .uithread import UiThread
 CORNERS = {"br": "右下角", "bl": "左下角", "tr": "右上角", "tl": "左上角"}
 
 _LOG_LOCK = threading.Lock()
+EXIT_MOVE_TIMEOUT = 10.0   # 退出/更新前等待当前移动完成的最长秒数；超时则提示并继续运行
 
 
 class _SourceGone(Exception):
@@ -80,6 +81,7 @@ class App:
         # 归档并发控制：正在归档的源文件登记表 + 条件变量（退出前等待归档安全结束）
         self._archive_cond = threading.Condition(threading.RLock())
         self._archiving = {}       # normcase(源路径) -> {"event": Event}
+        self._pump_stopped = False # UI 泵是否因进入退出流程而停止自续
 
     # =============================================================== 启动
     def start(self):
@@ -198,21 +200,50 @@ class App:
             winapi.set_autostart(False)
 
     # =============================================================== 关闭
-    def shutdown(self):
-        if self._closing:
-            return
-        self._closing = True
+    def _resume_after_exit_abort(self):
+        """退出/更新等待超时后恢复：重新接单，并确保 UI 泵继续运行。"""
+        with self._archive_cond:
+            self._closing = False
+        if getattr(self, "_pump_stopped", False) and self.root is not None:
+            self._pump_stopped = False
+            try:
+                self.root.after(120, self._pump_ui)
+            except Exception:
+                pass
+
+    def _show_exit_busy(self, for_update=False):
+        if for_update:
+            title = "还有文件正在移动，暂时不能更新"
+            hint = "没有打断它；等这次移动完成后再点「立即重启并更新」就好"
+        else:
+            title = "还有文件正在移动，先不退出"
+            hint = "没有打断它；等这次移动完成后再退出就好"
+        self._show({
+            "title": title,
+            "body": ["正在安全地复制、校验并移动文件。",
+                     "现在退出或更新可能会中断这次移动。"],
+            "hint": hint,
+            "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+            "accent": "#B7791F",
+        }, duration=12)
+
+    def _prepare_exit(self, timeout):
+        """停止接新归档任务并等待正在进行的移动结束；超时返回 False（保持运行）。"""
+        with self._archive_cond:
+            self._closing = True
+        if self._wait_archives_done(timeout):
+            return True
+        self._resume_after_exit_abort()
+        return False
+
+    def _exit_now(self):
+        """真正结束进程（调用前必须已通过 _prepare_exit 且已停止接单）。"""
         _log("退出")
         try:
             if self.watcher:
                 self.watcher.stop()
             if self.dl_watcher:
                 self.dl_watcher.stop()
-        except Exception:
-            pass
-        # 不打断正在进行的归档：等它安全结束（校验、发布或回滚）后再退出
-        try:
-            self._wait_archives_done(8.0)
         except Exception:
             pass
         try:
@@ -229,6 +260,18 @@ class App:
         except Exception:
             pass
         os._exit(0)
+
+    def shutdown(self, timeout=None):
+        """安全退出：拒绝新归档任务，等当前移动结束；超时则提示并继续运行。"""
+        if self._closing:
+            return False
+        timeout = EXIT_MOVE_TIMEOUT if timeout is None else timeout
+        if not self._prepare_exit(timeout):
+            _log("退出等待超时：仍有文件正在移动，取消退出并提示")
+            self._show_exit_busy(for_update=False)
+            return False
+        self._exit_now()
+        return True
 
     # ============================================================ 线程桥
     def _ui(self, fn):
@@ -247,6 +290,8 @@ class App:
                 _log(traceback.format_exc())
         if not self._closing:
             self.root.after(120, self._pump_ui)
+        else:
+            self._pump_stopped = True
 
     def _spawn(self, fn, *a, **kw):
         t = threading.Thread(target=self._guard, args=(fn, a, kw), daemon=True)
@@ -261,14 +306,18 @@ class App:
 
     # ============================================================ 归档协调
     def _cleanup_stale_parts(self):
-        """启动时清理上次异常退出遗留的 .cdmpart 临时分片（只清足够旧且当前无人写入的）。"""
+        """启动时清理归档目录里残留的 .cdmpart 临时分片。
+
+        单实例保护下，启动时本进程还没有任何写入者，上次异常退出留下的分片
+        无论多新都是残留，一律清掉（本进程正在写的活动分片由 fsmove 自己保护）。
+        """
         root = self.subject_root()
         dirs = [root]
         for entry in (self.cfg.get("subjects") or []):
             name = entry.get("name") if isinstance(entry, dict) else entry
             if name:
                 dirs.append(os.path.join(root, str(name)))
-        removed = fsmove.cleanup_stale_parts(dirs, log=_log)
+        removed = fsmove.cleanup_stale_parts(dirs, min_age=0.0, log=_log)
         if removed:
             _log("启动清理：删除 %d 个遗留临时文件" % removed)
         return removed
@@ -277,7 +326,7 @@ class App:
         """登记「该源文件正在归档」。返回 (登记项, 归一化键)；已有人在处理则登记项为 None。"""
         key = os.path.normcase(os.path.abspath(src))
         with self._archive_cond:
-            if key in self._archiving:
+            if self._closing or key in self._archiving:
                 return None, key
             entry = {"event": threading.Event()}
             self._archiving[key] = entry
@@ -864,10 +913,16 @@ class App:
         if not target:
             self.open_url(update.RELEASE_PAGE)
             return
+        # 更新替换前同样先停止接新任务并等当前移动结束；超时则放弃本次更新、保持运行
+        if not self._prepare_exit(EXIT_MOVE_TIMEOUT):
+            _log("更新等待超时：仍有文件正在移动，暂不替换并提示")
+            self._show_exit_busy(for_update=True)
+            return
         if update.apply_update(new_exe, target):
             _log("应用更新：%s -> %s" % (new_exe, target))
-            self.shutdown()
+            self._exit_now()
         else:
+            self._resume_after_exit_abort()
             self._show({
                 "title": "没能自动替换",
                 "body": ["新版本已经下载到：", config.short_name(new_exe, 60)],
@@ -901,6 +956,8 @@ class App:
                 _log(traceback.format_exc())
 
     def _handle_new_file(self, path, size, mtime, source="桌面"):
+        if self._closing:
+            return   # 正在退出/更新：不再接新任务
         if self.cfg.get("paused"):
             return
         name = os.path.basename(path)
@@ -1143,6 +1200,9 @@ class App:
 
     def place_file(self, src, subject, origin="", remember_ext=False):
         """老师选好文件夹后：记下选择（可选）并把文件移过去。"""
+        if self._closing:
+            _log("正在退出，忽略新的归档请求：%s" % os.path.basename(src))
+            return
         if remember_ext and subject:
             if config.remember_ext_subject(self.cfg, src, subject):
                 config.save(self.cfg)
@@ -1318,6 +1378,8 @@ class App:
         step()
 
     def check_now(self):
+        if self._closing:
+            return
         if self.cfg.get("paused"):
             self._paused_bubble()
             return
@@ -1365,6 +1427,8 @@ class App:
 
     def archive_now(self):
         """托盘「一键归档未归档文件」：认出科目的直接归档，认不出的再问。"""
+        if self._closing:
+            return
         if self.cfg.get("paused"):
             self._paused_bubble()
             return

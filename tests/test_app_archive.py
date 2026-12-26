@@ -379,7 +379,8 @@ def test_cleanup_stale_parts_uses_custom_subject_root_only(tmp_path, monkeypatch
 
     removed = app._cleanup_stale_parts()
 
-    assert removed == 1
+    # 启动时本进程尚无写入者：残留分片不论新旧都清掉
+    assert removed == 2
     assert not os.path.exists(stale_custom)
-    assert os.path.exists(fresh_custom) and os.path.exists(normal_custom)
+    assert not os.path.exists(fresh_custom) and os.path.exists(normal_custom)
     assert os.path.exists(desktop_stale)  # 自定义科目位置后，桌面上的旧分片不在清理范围

@@ -216,6 +216,9 @@ class TargetNameExhaustedError(MoveError):
 
 # ---------------------------------------------------------------- 并发保护
 _ALLOC_LOCK = threading.RLock()
+# 全局归档串行锁：同一时刻只允许一个移动/归档操作（跨线程、跨目标），
+# 避免同一文件被两个线程同时处理，也让退出时可以明确地等待「当前那次移动」。
+_MOVE_LOCK = threading.RLock()
 _PENDING_TARGETS = set()   # 正在被某线程预留（已选定但尚未发布完成）的目标路径
 _ACTIVE_PARTS = set()      # 正在写入的临时分片路径，清理遗留分片时绝不误删
 
@@ -944,16 +947,18 @@ def move(src, target, delay=HIDE_DELAY, retries=RETRIES, log=None):
     返回实际写入的目标路径。
     """
     target = os.path.abspath(target)
-    return _archive_impl(src, os.path.dirname(target) or ".", os.path.basename(target),
-                         exact_target=target, delay=delay, retries=retries, log=log)
+    with _MOVE_LOCK:
+        return _archive_impl(src, os.path.dirname(target) or ".", os.path.basename(target),
+                             exact_target=target, delay=delay, retries=retries, log=log)
 
 
 def archive_to(src, dst_dir, filename=None, delay=HIDE_DELAY, retries=RETRIES, log=None):
     """把 ``src`` 安全归档进 ``dst_dir``，自动顺延重名文件，返回最终目标路径。"""
     if filename is None:
         filename = os.path.basename(os.path.abspath(src))
-    return _archive_impl(src, dst_dir, filename, exact_target=None,
-                         delay=delay, retries=retries, log=log)
+    with _MOVE_LOCK:
+        return _archive_impl(src, dst_dir, filename, exact_target=None,
+                             delay=delay, retries=retries, log=log)
 
 
 def cleanup_stale_parts(dirs, min_age=STALE_PART_AGE, log=None):
