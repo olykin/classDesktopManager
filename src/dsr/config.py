@@ -19,7 +19,7 @@ _LOCK = threading.RLock()
 # 常见科目及其关键词（用于从文件名猜科目）
 DEFAULT_KEYWORDS = {
     "语文": ["语文", "作文", "周记", "日记", "阅读", "古诗", "生字", "听写", "拼音", "文学", "课文"],
-    "数学": ["数学", "口算", "计算", "几何", "代数", "方程", "奥数", "应用题", "试卷"],
+    "数学": ["数学", "口算", "计算", "几何", "代数", "方程", "奥数", "应用题"],
     "英语": ["英语", "english", "单词", "听力", "语法", "reading", "phonics", "音标"],
     "物理": ["物理", "力学", "电学"],
     "化学": ["化学", "方程式"],
@@ -36,6 +36,16 @@ DEFAULT_KEYWORDS = {
     "作业": ["作业", "练习", "习题"],
     "通知文件": ["通知", "公告", "文件", "方案", "计划", "总结"],
     "照片": ["照片", "图片", "合影", "相册"],
+}
+
+# 「试卷、作业、课件、文件」这类通用词不能单独决定科目：它们可能出现在任何学科的
+# 文件名里（例如「英语试卷」「语文作业」）。只有命中具体科目名/关键词才算数；
+# 只命中通用词时交给老师来选。这里同时覆盖旧配置里可能已保存的关键词。
+GENERIC_WORDS = {
+    "试卷",
+    "作业", "练习", "习题",
+    "课件", "教案", "教学设计", "说课", "反思",
+    "通知", "公告", "文件", "方案", "计划", "总结",
 }
 
 # 扩展名兜底建议（仅在对应文件夹存在时生效）
@@ -251,20 +261,39 @@ def normalize_subject(entry):
 
 
 def build_default_subjects(desktop_path=None):
-    """优先采用科目文件夹位置里真实存在的子文件夹作为科目文件夹。"""
-    names = []
+    """默认科目只采用科目位置里「已知科目名或常见别名」的文件夹。
+
+    例如桌面上有 English / Math / PE 文件夹时，它们分别是英语 / 数学 / 体育的别名，
+    会带着该科目的内置关键词加入；而「游戏」「资料」这类无关文件夹不再被当成科目。
+    一个已知科目文件夹都没找到时，退回内置默认科目列表。
+    """
+    lookup = _known_subject_lookup()
     d = desktop_path or paths_os_desktop()
+    found = []          # (文件夹名, 对应内置科目名)
+    seen = set()
     try:
         for entry in sorted(os.listdir(d)):
             full = os.path.join(d, entry)
-            if os.path.isdir(full) and not entry.startswith(".") \
-                    and not entry.startswith("$") and entry.lower() != "desktop.ini":
-                names.append(entry)
+            if not os.path.isdir(full) or entry.startswith(".") \
+                    or entry.startswith("$") or entry.lower() == "desktop.ini":
+                continue
+            canon = lookup.get(entry.strip().lower())
+            if not canon or canon in seen:
+                continue
+            seen.add(canon)
+            found.append((entry, canon))
     except Exception:
         pass
-    if not names:
-        names = list(DEFAULT_SUBJECTS)
-    return [normalize_subject(n) for n in names]
+    if not found:
+        return [normalize_subject(n) for n in DEFAULT_SUBJECTS]
+    out = []
+    for folder, canon in found:
+        base = normalize_subject(canon)
+        kws = list(base["keywords"])
+        if folder.lower() not in {str(k).lower() for k in kws}:
+            kws.insert(0, folder)
+        out.append({"name": folder, "keywords": kws})
+    return out
 
 
 def paths_os_desktop():
@@ -322,6 +351,20 @@ SUBJECT_ALIASES = {
     "信息技术": ["it", "computer", "ict"],
     "道德与法治": ["politics"],
 }
+
+
+def _known_subject_lookup():
+    """小写别名/科目名 -> 规范科目名（仅内置已知的科目名与常见别名）。"""
+    lookup = {}
+    for n in DEFAULT_SUBJECTS:
+        lookup.setdefault(n.lower(), n)
+    for n in DEFAULT_KEYWORDS:
+        lookup.setdefault(n.lower(), n)
+    for canon, aliases in SUBJECT_ALIASES.items():
+        lookup.setdefault(canon.lower(), canon)
+        for a in aliases:
+            lookup.setdefault(a.lower(), canon)
+    return lookup
 
 
 def resolve_subject_folder(cfg, subject):
@@ -439,9 +482,10 @@ def _tokens(name):
         if not p:
             continue
         out.append(p)
-        # 中文再按 2 字滑窗切
-        for i in range(len(p) - 1):
-            out.append(p[i:i + 2])
+        # 只对含中文的片段再按 2 字滑窗切；英文按整词比较，避免 unit 被切成 un/ni/it
+        if _CJK.search(p):
+            for i in range(len(p) - 1):
+                out.append(p[i:i + 2])
     return set(x for x in out if x)
 
 
@@ -523,23 +567,91 @@ def transaction_history(mutator):
         return result
 
 
-def keyword_hit(filename, cfg):
-    """只按科目关键词匹配，返回 (科目名, 得分)。"""
+def _is_ascii_word_char(ch):
+    return bool(ch) and ch.isascii() and (ch.isalnum() or ch == "_")
+
+
+def _keyword_match(k, lower):
+    """关键词是否命中（k 已转小写）。
+
+    中文关键词按子串匹配；英文/数字关键词按单词边界匹配，
+    即两侧不能紧挨英文字母、数字或下划线（paper 不会命中 pe）。
+    """
+    if not k:
+        return False
+    if _CJK.search(k):
+        return k in lower
+    start = 0
+    while True:
+        i = lower.find(k, start)
+        if i < 0:
+            return False
+        before = lower[i - 1] if i > 0 else ""
+        after = lower[i + len(k)] if i + len(k) < len(lower) else ""
+        if not _is_ascii_word_char(before) and not _is_ascii_word_char(after):
+            return True
+        start = i + 1
+
+
+def _keyword_decision(filename, cfg):
+    """只看关键词的判定：返回 (status, 科目名, 得分, 理由)。
+
+    status：
+      "hit"       明确命中唯一最高分的具体科目；
+      "uncertain" 多个科目并列最高分，或只命中了通用词 —— 应交由老师选择；
+      "none"      没有命中任何关键词。
+    """
     lower = filename.lower()
-    best = ("", 0)
+    names = set(subject_names(cfg))
+    hits = {}            # 科目名 -> (得分, 关键词)
+    generic_hit = False
     for s in cfg.get("subjects", []):
-        sname = s.get("name", "")
-        if not sname:
+        sname = str(s.get("name", "")).strip()
+        if not sname or sname not in names:
             continue
         for kw in s.get("keywords", []):
             k = str(kw).strip()
             if not k:
                 continue
-            if k.lower() in lower:
-                score = 60 + 12 * len(k)
-                if score > best[1]:
-                    best = (sname, score)
-    return best
+            kl = k.lower()
+            if not _keyword_match(kl, lower):
+                continue
+            if kl in GENERIC_WORDS:
+                generic_hit = True
+                continue
+            score = 60 + 12 * len(k)
+            if score > hits.get(sname, (0, ""))[0]:
+                hits[sname] = (score, k)
+    if hits:
+        top = max(sc for sc, _k in hits.values())
+        best = [sn for sn, (sc, _k) in hits.items() if sc == top]
+        if len(best) > 1:
+            return "uncertain", "", top, "多个科目并列命中"
+        sn = best[0]
+        return "hit", sn, top, "文件名包含「%s」" % hits[sn][1]
+    if generic_hit:
+        return "uncertain", "", 0, "只命中通用词"
+    return "none", "", 0, ""
+
+
+def keyword_hit(filename, cfg):
+    """只按科目关键词匹配，返回 (科目名, 得分)；并列或只命中通用词时返回 ("", 0)。"""
+    status, subject, score, _reason = _keyword_decision(filename, cfg)
+    if status == "hit":
+        return subject, score
+    return "", 0
+
+
+def _meaningful_history_overlap(inter):
+    """历史相似度门槛：至少 2 个中文二字片段重合，或至少 2 个长度≥3 的完整英文词重合。
+
+    只重合一个二字片段（如「单元」）或一个英文单词（如 lesson）不算相似。
+    """
+    cjk_bigrams = {t for t in inter if len(t) == 2 and _CJK.search(t)}
+    if len(cjk_bigrams) >= 2:
+        return True
+    strong_tokens = {t for t in inter if t not in cjk_bigrams and len(t) >= 3}
+    return len(strong_tokens) >= 2
 
 
 def suggest_subject(filename, cfg, history=None):
@@ -550,7 +662,14 @@ def suggest_subject(filename, cfg, history=None):
     lower = filename.lower()
     best = ("", 0, "")
 
-    # 1) 历史记录：老师以前把类似名字的文件放进了哪个科目
+    # 1) 科目关键词判定：并列或只命中通用词时视为不确定，直接走询问流程
+    status, ksubject, kscore, kreason = _keyword_decision(filename, cfg)
+    if status == "uncertain":
+        return "", ""
+    if status == "hit":
+        best = (ksubject, kscore, kreason)
+
+    # 2) 历史记录：老师以前把类似名字的文件放进了哪个科目（需达到相似度门槛）
     hist = history if history is not None else load_history()
     ftoks = _tokens(filename)
     if ftoks:
@@ -565,25 +684,13 @@ def suggest_subject(filename, cfg, history=None):
             inter = ftoks & rtoks
             if not inter:
                 continue
+            if not _meaningful_history_overlap(inter):
+                continue
             score = 40 + 6 * len(inter)
             if rn.lower() == lower:
                 score += 120
             if score > best[1]:
                 best = (sub, score, "与历史记录「%s」相似" % rn)
-
-    # 2) 科目关键词命中
-    for s in cfg.get("subjects", []):
-        sname = s.get("name", "")
-        if not sname or sname not in names:
-            continue
-        for kw in s.get("keywords", []):
-            k = str(kw).strip()
-            if not k:
-                continue
-            if k.lower() in lower:
-                score = 60 + 12 * len(k)
-                if score > best[1]:
-                    best = (sname, score, "文件名包含「%s」" % k)
 
     # 3) 老师亲自指定过的扩展名映射（比"按类型兜底"可信，但弱于文件名关键词）
     ext = os.path.splitext(filename)[1].lower()

@@ -1337,12 +1337,15 @@ class App:
                         continue
                     if config.is_shortcut(entry):
                         continue
+                    # 批量 / 定时归档只处理老师关注的文件类型（auto_kinds 里的 in_scope），
+                    # 绝不把桌面上的程序、安装包、脚本等顺手移走
+                    if not config.in_scope(entry, self.cfg):
+                        continue
                     subject, _reason = config.suggest_subject(entry, self.cfg)
                     if subject:
                         subject = config.resolve_subject_folder(self.cfg, subject)
                         items.append((full, entry, subject, source))
-                    elif config.in_scope(entry, self.cfg) \
-                            and self.cfg.get("ask_unknown", True):
+                    elif self.cfg.get("ask_unknown", True):
                         unknown.append((full, source))
             except Exception:
                 _log(traceback.format_exc())
