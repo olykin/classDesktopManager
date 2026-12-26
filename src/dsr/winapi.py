@@ -837,6 +837,56 @@ def acquire_single_instance(name=None):
     return True
 
 
+# ------------------------------------------------ 托盘窗口 / 单实例转交（唤醒已运行实例）
+TRAY_WINDOW_CLASS = "DsrTrayWnd"
+TRAY_WINDOW_TITLE = "DsrTray"
+_SHOW_MAIN_MSG_NAME = "classDesktopManager.ShowMain"
+_taskbar_created_msg = 0
+_show_main_msg = 0
+
+
+def taskbar_created_message():
+    """Explorer 重启后广播的 TaskbarCreated 消息号（0 表示注册失败）。"""
+    global _taskbar_created_msg
+    if not _taskbar_created_msg:
+        try:
+            _taskbar_created_msg = int(
+                user32.RegisterWindowMessageW("TaskbarCreated") or 0)
+        except Exception:
+            _taskbar_created_msg = 0
+    return _taskbar_created_msg
+
+
+def show_main_message():
+    """「请打开主界面」的跨进程约定消息号（0 表示注册失败）。"""
+    global _show_main_msg
+    if not _show_main_msg:
+        try:
+            _show_main_msg = int(
+                user32.RegisterWindowMessageW(_SHOW_MAIN_MSG_NAME) or 0)
+        except Exception:
+            _show_main_msg = 0
+    return _show_main_msg
+
+
+def request_existing_instance_show():
+    """第二次启动时，请正在运行的实例打开主界面。
+
+    已运行实例的托盘窗口是顶层窗口，用 FindWindowW 找到后投递约定消息即可。
+    返回 True 表示消息已投递；找不到已运行实例的托盘窗口时返回 False（静默退出）。
+    """
+    try:
+        msg = show_main_message()
+        if not msg:
+            return False
+        hwnd = user32.FindWindowW(TRAY_WINDOW_CLASS, TRAY_WINDOW_TITLE)
+        if not hwnd:
+            return False
+        return bool(user32.PostMessageW(hwnd, msg, 0, 0))
+    except Exception:
+        return False
+
+
 # ------------------------------------------------------------------ 回收站
 class SHFILEOPSTRUCTW(ctypes.Structure):
     _fields_ = [

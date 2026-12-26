@@ -12,7 +12,7 @@ from . import winapi
 user32 = winapi.user32
 shell32 = winapi.shell32
 
-_CLASS = "DsrTrayWnd"
+_CLASS = winapi.TRAY_WINDOW_CLASS
 _atom = None
 _wndproc_ref = None
 _instances = {}
@@ -51,6 +51,8 @@ def ensure_class():
 class TrayIcon:
     """托盘图标 + 单击菜单。"""
 
+    _RETRY_TIMER_ID = 1          # Explorer 重启后 NIM_ADD 失败时的重试定时器
+
     def __init__(self, icon_path=None, tooltip="classDesktopManager",
                  on_command=None):
         self.icon_path = icon_path
@@ -66,7 +68,7 @@ class TrayIcon:
         ensure_class()
         hinst = winapi.kernel32.GetModuleHandleW(None)
         self.hwnd = user32.CreateWindowExW(
-            winapi.WS_EX_TOOLWINDOW, _CLASS, "DsrTray", winapi.WS_POPUP,
+            winapi.WS_EX_TOOLWINDOW, _CLASS, winapi.TRAY_WINDOW_TITLE, winapi.WS_POPUP,
             0, 0, 0, 0, None, None, hinst, None)
         if not self.hwnd:
             raise OSError("创建托盘窗口失败")
@@ -107,6 +109,26 @@ class TrayIcon:
         ok = shell32.Shell_NotifyIconW(winapi.NIM_ADD, ctypes.byref(nid))
         self._added = bool(ok)
         return self._added
+
+    def _readd_after_taskbar_restart(self):
+        """Explorer 重启后旧图标已随任务栏消失，需要重新 NIM_ADD。
+
+        任务栏刚启动时可能还没准备好接收图标：失败就挂一个 1 秒定时器重试，
+        成功后立刻停掉定时器。
+        """
+        self._added = False
+        try:
+            self._load_icon()
+        except Exception:
+            pass
+        if self._add():
+            return True
+        if self.hwnd:
+            try:
+                user32.SetTimer(self.hwnd, self._RETRY_TIMER_ID, 1000, None)
+            except Exception:
+                pass
+        return False
 
     def destroy(self):
         if self._added and self.hwnd:
@@ -176,6 +198,30 @@ class TrayIcon:
 
     # ---------------------------------------------------------------- 消息
     def on_message(self, msg, wparam, lparam):
+        # Explorer 重启（或崩溃后重建）：任务栏会广播 TaskbarCreated，重建托盘图标
+        created = winapi.taskbar_created_message()
+        if created and msg == created:
+            try:
+                self._readd_after_taskbar_restart()
+            except Exception:
+                pass
+            return 0
+        # 第二次启动的实例发来的「请打开主界面」
+        show_main = winapi.show_main_message()
+        if show_main and msg == show_main:
+            if self.on_command:
+                try:
+                    self.on_command(winapi.IDM_SHOW)
+                except Exception:
+                    pass
+            return 0
+        if msg == winapi.WM_TIMER and int(wparam or 0) == self._RETRY_TIMER_ID:
+            if self._add():
+                try:
+                    user32.KillTimer(self.hwnd, self._RETRY_TIMER_ID)
+                except Exception:
+                    pass
+            return 0
         if msg == winapi.WM_TRAYICON:
             ev = lparam & 0xFFFF
             if ev in (winapi.WM_LBUTTONUP, winapi.WM_RBUTTONUP):

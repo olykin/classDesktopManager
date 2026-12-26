@@ -60,11 +60,20 @@ def main(argv=None):
     winapi.set_dpi_awareness()
     _boot_log("DPI %s" % winapi.dpi_debug())
 
-    # --- 只允许一个实例（已有实例时静默退出，避免开机自启时弹窗打扰）
+    # --- 只允许一个实例
+    # 已有实例时：普通启动请它打开主界面；带 --tray（开机自启）则保持静默直接退出
     if not winapi.acquire_single_instance():
+        if "--tray" in argv:
+            note = "已有实例在运行，本次为 --tray 启动，保持静默并退出。"
+        else:
+            ok = winapi.request_existing_instance_show()
+            note = ("已有实例在运行，已请它打开主界面。"
+                    if ok else "已有实例在运行，本次启动退出。")
         try:
-            with open(paths.log_path(), "a", encoding="utf-8") as f:
-                f.write("已有实例在运行，本次启动退出。\n")
+            log_path = paths.log_path()
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(note + "\n")
         except Exception:
             pass
         return 0
