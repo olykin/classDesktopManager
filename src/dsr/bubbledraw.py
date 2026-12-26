@@ -104,7 +104,8 @@ def load_character(path, box):
         if hit and hit[0] == mtime:
             return hit[1]
         try:
-            im = Image.open(path).convert("RGBA")
+            with Image.open(path) as src:
+                im = src.convert("RGBA")
         except Exception:
             im = None
     if im is None:
@@ -363,6 +364,17 @@ def render(lay, hover_id=None, pressed_id=None):
     s = lay._scale
     W, H = lay.width, lay.height
     SS = _ss_for(s)
+    bx0, by0, bx1, by1 = lay.bubble
+    rad = int(BUBBLE_RADIUS * s)
+    # ---- 气泡阴影：在 1 倍尺寸上画并模糊，最后再垫到最底层。
+    #      阴影本来就是模糊的，跟着 3 倍超采样一起画只会白白多占几十 MB 峰值。
+    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ds = ImageDraw.Draw(sh)
+    _rrect(ds, (bx0, by0 + int(3 * s), bx1, by1 + int(6 * s)), rad,
+           fill=(15, 23, 42, 78))
+    del ds
+    sh = sh.filter(ImageFilter.GaussianBlur(7 * s))
+
     img = Image.new("RGBA", (W * SS, H * SS), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     k = SS  # 超采样系数（此处直接用像素坐标乘 SS）
@@ -370,19 +382,8 @@ def render(lay, hover_id=None, pressed_id=None):
     def R(x0, y0, x1, y1):
         return [x0 * k, y0 * k, x1 * k, y1 * k]
 
-    bx0, by0, bx1, by1 = lay.bubble
-    rad = int(BUBBLE_RADIUS * s)
     accent = lay.accent
     accent_dark = tuple(max(0, int(c * 0.86)) for c in accent[:3]) + (255,)
-
-    # ---- 气泡阴影
-    sh = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    ds = ImageDraw.Draw(sh)
-    _rrect(ds, R(bx0, by0 + int(3 * s), bx1, by1 + int(6 * s)), rad * k,
-           fill=(15, 23, 42, 78))
-    sh = sh.filter(ImageFilter.GaussianBlur(7 * s * k))
-    img.alpha_composite(sh)
-    d = ImageDraw.Draw(img)
 
     # ---- 尾巴（先画，让气泡本体压住接缝）
     ty = lay.tail_y
@@ -449,8 +450,11 @@ def render(lay, hover_id=None, pressed_id=None):
     else:
         lay.close_rect = (0, 0, 0, 0)
 
-    # ---- 缩回 1 倍，贴人物
+    # ---- 缩回 1 倍，垫上阴影，贴人物
     img = img.resize((W, H), Image.LANCZOS)
+    sh.alpha_composite(img)
+    img = sh
+    del sh
     ci = lay.char_image
     if ci is not None:
         img.alpha_composite(ci, lay.char_pos)

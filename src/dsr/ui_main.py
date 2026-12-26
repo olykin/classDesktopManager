@@ -90,9 +90,19 @@ class MainWindow:
 
     def on_close(self):
         if self.app.cfg.get("close_to_tray", True):
-            self.hide()
+            self.close()
         else:
             self.app.shutdown()
+
+    def close(self):
+        """关到托盘时直接销毁窗口，下次点托盘再重建；隐藏窗口的控件不再常驻内存。"""
+        if self.app.main_window is self:
+            self.app.main_window = None
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+        winapi.empty_working_set()
 
     # ------------------------------------------------------------ 构建
     def _build(self):

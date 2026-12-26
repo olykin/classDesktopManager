@@ -11,7 +11,7 @@ from __future__ import annotations
 import ctypes
 import time
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 from . import bubbledraw, paths, winapi
 
@@ -154,7 +154,7 @@ class BubbleWindow:
         self._hbmp = None
         self._old_bmp = None
         self._ppv = None
-        self._last_img = None
+        self._last_alpha = None
 
         self._hover = None
         self._pressed = None
@@ -237,7 +237,8 @@ class BubbleWindow:
 
     # ------------------------------------------------------------ 绘制/呈现
     def _paint(self, img, alpha=255):
-        img = img.convert("RGBA")
+        if img.mode != "RGBA":
+            img = img.convert("RGBA")
         w, h = img.size
         bmi = winapi.BITMAPINFO()
         hdr = bmi.bmiHeader
@@ -265,14 +266,17 @@ class BubbleWindow:
             self._memdc, self._hbmp, self._old_bmp, self._ppv = \
                 memdc, hbmp, old, ppv
 
-            r, g, b, a = img.split()
-            prem = Image.merge("RGBA", (ImageChops.multiply(b, a),
-                                        ImageChops.multiply(g, a),
-                                        ImageChops.multiply(r, a), a))
-            data = prem.tobytes()
+            # Pillow 直接给出预乘 alpha 的 BGRA 字节（正是分层窗口要的格式），
+            # 不再 split 成 4 张图再逐通道相乘合并，少掉约 5 MB 的瞬时临时图
+            prem = img.convert("RGBa")
+            data = prem.tobytes("raw", "BGRa")
+            del prem
             ctypes.memmove(ppv, data, len(data))
+            del data
+            # 命中测试只用到 alpha 通道：留一份 1 字节/像素 的掩码（约 0.3 MB），
+            # 不常驻整张 RGBA 图
+            self._last_alpha = img.getchannel("A").tobytes()
             self._blit(alpha)
-            self._last_img = img
         finally:
             user32.ReleaseDC(None, screen_dc)
 
@@ -298,6 +302,12 @@ class BubbleWindow:
         img = bubbledraw.render(self.layout, hover_id=self._hover,
                                 pressed_id=self._pressed)
         self._paint(img, alpha=self._alpha)
+
+    @property
+    def _last_img(self):
+        """开发工具用：按当前状态重画一张 RGBA 图（程序本身不再常驻这张图）。"""
+        return bubbledraw.render(self.layout, hover_id=self._hover,
+                                 pressed_id=self._pressed)
 
     # ---------------------------------------------------------------- 定位
     def place(self, x, y):
@@ -366,11 +376,11 @@ class BubbleWindow:
         rect = winapi.RECT()
         user32.GetWindowRect(self.hwnd, ctypes.byref(rect))
         cx, cy = x - rect.left, y - rect.top
-        if self._last_img is None:
+        if not self._last_alpha:
             return winapi.HTCLIENT
         if 0 <= cx < self.width and 0 <= cy < self.height:
             try:
-                if self._last_img.getpixel((cx, cy))[3] < 12:
+                if self._last_alpha[cy * self.width + cx] < 12:
                     return winapi.HTTRANSPARENT
             except Exception:
                 pass
@@ -672,11 +682,17 @@ class BubbleManager:
             self._reposition()
         except Exception:
             pass
+        if not self.windows:
+            # 最后一个气泡也消失了：把渲染时用过的物理页还给系统
+            winapi.empty_working_set()
 
     def close_all(self):
+        had = bool(self.windows)
         for win in list(self.windows):
             win.destroy()
         self.windows = []
+        if had:
+            winapi.empty_working_set()
 
     def count(self):
         return len(self.windows)

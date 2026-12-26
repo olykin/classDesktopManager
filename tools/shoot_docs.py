@@ -249,7 +249,7 @@ def run():
 
     at(700, open_main)
     at(1900, lambda: grab_window(app.main_window.win, "01-main"))
-    at(2900, lambda: app.main_window.hide())
+    at(2900, lambda: app.main_window.close())
 
     # 2) 设置界面（三屏：常规 + 课程联动 + 提示人物）---------------------
     def open_settings():
@@ -275,7 +275,7 @@ def run():
     at(5900, grab_page(4, "08-settings-classisland"))
     at(7400, grab_page(3, "06-settings-character"))
     at(8900, grab_page(5, "14-settings-update"))
-    at(10400, lambda: app.settings_window.hide())
+    at(10400, lambda: app.settings_window.close())
 
     def make_docx():
         app.cfg["classisland_enabled"] = False

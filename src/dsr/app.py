@@ -21,7 +21,6 @@ import time
 import traceback
 
 from . import config, fsmove, lesson, paths, update, usbscan, winapi
-from .bubble import BubbleManager
 from .desktopwatch import DesktopWatcher
 from .tray import TrayIcon
 from .uithread import UiThread
@@ -91,8 +90,9 @@ class App:
             tray.create()
             tray.set_paused(bool(self.cfg.get("paused")))
             self.tray = tray
-            self.bubbles = BubbleManager(scale=winapi.dpi_scale())
-            return {"tray": tray, "bubbles": self.bubbles}
+            # 气泡管理器（连同 Pillow 渲染库）改成第一次要弹气泡时再创建，
+            # 托盘常驻、从不弹气泡时就不用白白占着这几 MB 内存。
+            return {"tray": tray}
 
         def on_error(exc):
             _log("UI 线程异常：%r" % (exc,))
@@ -198,7 +198,8 @@ class App:
             pass
         try:
             if self.ui_thread and self.ui_thread.ready.is_set():
-                self.ui_thread.call(lambda: self.bubbles.close_all(), 2.0)
+                if self.bubbles is not None:
+                    self.ui_thread.call(lambda: self.bubbles.close_all(), 2.0)
                 self.ui_thread.call(lambda: self.tray.destroy(), 2.0)
                 self.ui_thread.stop(2.0)
         except Exception:
@@ -402,6 +403,7 @@ class App:
             config.rewrite_history(kept)
         if removed or targets:
             _log("自动清理：删除 %d 个超过 %d 天的归档文件" % (removed, days))
+            winapi.empty_working_set()
         return removed, len(targets) - removed
 
     def _periodic_tick(self):
@@ -474,6 +476,8 @@ class App:
                 self._ui(lambda: self._show_plugin_update(plugin, installed))
             elif manual:
                 self._ui(lambda: self._show_no_update(bool(info)))
+            # 查更新时的 JSON / 字符串缓冲用完就还给系统
+            winapi.empty_working_set()
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -770,9 +774,14 @@ class App:
         except Exception:
             pass
 
+    def _ensure_bubbles_ui(self):
+        """在 Win32 UI 线程上按需创建气泡管理器（首次调用时才导入 Pillow）。"""
+        if self.bubbles is None:
+            from .bubble import BubbleManager
+            self.bubbles = BubbleManager(scale=winapi.dpi_scale())
+        return self.bubbles
+
     def _show(self, spec, duration=None, on_action=None):
-        if not self.bubbles:
-            return
         corner = self.cfg.get("corner", "br")
         spec = dict(spec)
         spec.setdefault("accent", "#2F855A")
@@ -791,8 +800,9 @@ class App:
 
         def do():
             try:
-                self.bubbles.show(spec, corner=corner, duration=dur,
-                                  on_action=wrapped if on_action else None)
+                self._ensure_bubbles_ui().show(
+                    spec, corner=corner, duration=dur,
+                    on_action=wrapped if on_action else None)
             except Exception:
                 _log(traceback.format_exc())
 

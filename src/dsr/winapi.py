@@ -886,3 +886,23 @@ def recycle(paths):
         else:
             fail += 1
     return ok, fail
+
+
+# ---------------------------------------------------------------- 内存回收
+def empty_working_set():
+    """把本进程暂不使用的物理页尽量还给系统。
+
+    只在刚释放过大块内存（关设置窗口、气泡消失等）之后调用：
+    工作集数字会立刻回落，被换出的页下次用到时由系统按需调回，不影响功能。
+    """
+    try:
+        fn = getattr(kernel32, "K32EmptyWorkingSet", None)
+        if fn is None:
+            psapi = ctypes.WinDLL("psapi")
+            fn = psapi.EmptyWorkingSet
+        fn.argtypes = [wintypes.HANDLE]
+        fn.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        return bool(fn(kernel32.GetCurrentProcess()))
+    except Exception:
+        return False

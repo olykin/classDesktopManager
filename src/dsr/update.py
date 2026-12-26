@@ -11,11 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
-import tempfile
-import urllib.request
 
-from . import paths
+from . import net, paths
 
 REPO = "olykin/classDesktopManager"
 API_RELEASES = "https://api.github.com/repos/%s/releases" % REPO
@@ -126,24 +123,28 @@ def _route(url, source="github"):
 
 
 def _get_json(url, timeout=10, source="github"):
-    req = urllib.request.Request(_route(url, source), headers={
+    # 走 net.http_get（WinHTTP）：不导入 urllib/ssl，省下常驻内存
+    status, body, _final = net.http_get(_route(url, source), headers={
         "User-Agent": _UA,
         "Accept": "application/vnd.github+json",
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    }, timeout=timeout, max_bytes=8 * 1024 * 1024)
+    if status != 200:
+        raise OSError("HTTP %d" % status)
+    return json.loads(body.decode("utf-8"))
 
 
 def _fetch_latest_web(timeout=10, source="github"):
     """API 被限流时的兜底：从 releases/latest 的重定向地址读出 tag。"""
     try:
-        req = urllib.request.Request(_route(LATEST_PAGE, source),
-                                     headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            final = resp.geturl()
+        status, _body, final = net.http_get(_route(LATEST_PAGE, source),
+                                            headers={"User-Agent": _UA},
+                                            timeout=timeout,
+                                            max_bytes=4 * 1024 * 1024)
     except Exception:
         return None
-    m = re.search(r"/tag/(v\d+\.\d+\.\d+)$", final or "")
+    if status != 200:
+        return None
+    m = re.search(r"/tag/(v\d+\.\d+\.\d+)(?:$|[#?])", final or "")
     if not m:
         return None
     tag = m.group(1)
@@ -231,15 +232,12 @@ def download(url, dest, timeout=120, source="github"):
     """下载到 dest（先写 .part），成功后改名。返回 (ok, 错误信息)。"""
     tmp = dest + ".part"
     try:
-        req = urllib.request.Request(_route(url, source),
-                                     headers={"User-Agent": _UA})
-        with urllib.request.urlopen(req, timeout=timeout) as resp, \
-                open(tmp, "wb") as f:
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
+        with open(tmp, "wb") as f:
+            status, _body, _final = net.http_get(
+                _route(url, source), headers={"User-Agent": _UA},
+                timeout=timeout, sink=f, max_bytes=512 * 1024 * 1024)
+        if status != 200:
+            raise OSError("HTTP %d" % status)
         if os.path.getsize(tmp) < 1024 * 1024:
             raise OSError("下载的文件太小，可能不是安装包")
         os.replace(tmp, dest)
@@ -262,6 +260,8 @@ def apply_update(new_exe, target_exe, restart=True):
 
     返回 True 表示已经拉起替换脚本；调用方应立刻退出程序。
     """
+    import subprocess
+    import tempfile
     if not (os.path.isfile(new_exe) and os.path.isfile(target_exe)):
         return False
     script = os.path.join(tempfile.gettempdir(), "_cdm_apply_update.cmd")
@@ -303,6 +303,7 @@ def apply_update(new_exe, target_exe, restart=True):
 
 
 def download_dir():
+    import tempfile
     d = os.path.join(tempfile.gettempdir(), "classDesktopManager-update")
     try:
         os.makedirs(d, exist_ok=True)

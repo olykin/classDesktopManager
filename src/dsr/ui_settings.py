@@ -44,7 +44,7 @@ class SettingsWindow:
         self.win.title("设置 - %s" % paths.APP_NAME)
         self.win.configure(bg=BG)
         self.win.resizable(False, False)
-        self.win.protocol("WM_DELETE_WINDOW", self.hide)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
         try:
             self.win.iconbitmap(paths.asset_path("app.ico"))
         except Exception:
@@ -65,11 +65,19 @@ class SettingsWindow:
             self.win.lift()
             self.win.focus_force()
 
-    def hide(self):
+    def close(self):
+        """关闭即销毁窗口，下次打开再重建。
+
+        以前用 withdraw 藏起来，控件和角色缩略图会一直留在内存里（约 7 MB）；
+        设置内容每次打开都会从当前配置重新生成，所以销毁不会丢东西。
+        """
+        if self.app.settings_window is self:
+            self.app.settings_window = None
         try:
-            self.win.withdraw()
+            self.win.destroy()
         except Exception:
             pass
+        winapi.empty_working_set()
 
     def _var(self, key, default=None):
         val = self.cfg.get(key, config.DEFAULTS.get(key, default))
@@ -130,7 +138,7 @@ class SettingsWindow:
         AnimButton(foot, "保存设置", self.save, kind="primary",
                    width=px(120), height=42).pack(side="right", padx=(px(10), 0),
                                                   pady=px(15))
-        AnimButton(foot, "取消", self.hide, kind="ghost",
+        AnimButton(foot, "取消", self.close, kind="ghost",
                    width=px(88), height=42).pack(side="right", pady=px(15))
         self.goto(0, animate=False)
 
@@ -863,4 +871,4 @@ class SettingsWindow:
             "buttons": [{"id": "dismiss", "text": "好的", "kind": "primary"}],
             "accent": "#2B6CB0",
         }, duration=6)
-        self.hide()
+        self.close()
