@@ -1481,6 +1481,30 @@ class App:
             if aid == "open" else None)
 
     # ============================================================ 首启动
+    def notify_config_notice(self, notice):
+        """config.json 损坏时告知老师备份位置与当前状态（不要静默重置）。"""
+        if not notice:
+            return
+        backup = str(notice.get("backup") or "")
+        if backup:
+            body = ["配置文件 config.json 损坏了，读不出来。",
+                    "已把原文件备份到：",
+                    backup,
+                    "软件已按默认设置继续运行，",
+                    "需要找回原来的设置可从备份里手动恢复。"]
+        else:
+            body = ["配置文件 config.json 损坏了，读不出来，",
+                    "而且备份也失败了。",
+                    "为避免覆盖原文件，本次不会写入配置；",
+                    "请先手动备份或删除原来的 config.json。"]
+        self._show({
+            "title": "配置文件损坏了",
+            "body": body,
+            "hint": "详情已记录在日志 app.log",
+            "accent": "#B7791F",
+            "buttons": [{"id": "dismiss", "text": "知道了", "kind": "primary"}],
+        }, duration=24)
+
     def first_run_greeting(self):
         self._show({
             "title": "老师您好，我是提醒小助手",

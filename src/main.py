@@ -80,6 +80,7 @@ def main(argv=None):
 
     # --- 配置
     cfg = config.load()
+    cfg_notice = config.pop_load_notice()
     cfg["first_run"] = cfg.get("first_run", True)
 
     import tkinter as tk
@@ -136,6 +137,12 @@ def main(argv=None):
             }, duration=8, on_action=lambda aid, win: (
                 win.begin_close(), app._ui(app.open_main))
                 if aid == "main" else None))
+
+        # --- 配置损坏提示（已先备份原件）：用气泡明确告知老师，不静默重置
+        if cfg_notice:
+            _boot_log("配置损坏提示：backup=%r protected=%r"
+                      % (cfg_notice.get("backup"), cfg_notice.get("protected")))
+            root.after(1500, lambda: app.notify_config_notice(cfg_notice))
 
     if cfg.get("oobe_done"):
         app.start()

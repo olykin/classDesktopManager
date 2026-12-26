@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -15,6 +16,8 @@ import uuid
 from . import paths
 
 _LOCK = threading.RLock()
+_LOAD_NOTICE = None          # 最近一次 load() 发现配置损坏时的提示信息（供界面取出展示）
+_PROTECTED_CONFIG = None     # 损坏且备份失败的原配置文件：备份前拒绝任何写入以免覆盖原件
 
 # 常见科目及其关键词（用于从文件名猜科目）
 DEFAULT_KEYWORDS = {
@@ -171,16 +174,90 @@ def _merge_defaults(data):
     return cfg
 
 
+def _notice_log(msg):
+    """把配置损坏/备份这类需要留痕的信息追加到 app.log（失败也不影响启动）。"""
+    try:
+        p = paths.log_path()
+        folder = os.path.dirname(p)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+def _backup_corrupt_config(path):
+    """把损坏的 config.json 另存为 config.json.corrupt-<时间>.bak。
+
+    先复制（原文件保持不动）；复制失败再尝试改名保留；两者都失败时返回 None，
+    并把该路径登记为「受保护」，后续 save() 拒绝覆盖它。
+    已有同名备份时自动加序号，不覆盖以前的备份。
+    """
+    global _PROTECTED_CONFIG
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = "%s.corrupt-%s" % (path, stamp)
+
+    def _unique():
+        cand = base + ".bak"
+        n = 1
+        while os.path.exists(cand):
+            n += 1
+            cand = "%s-%d.bak" % (base, n)
+        return cand
+
+    try:
+        backup = _unique()
+        shutil.copy2(path, backup)
+        _PROTECTED_CONFIG = None
+        return backup
+    except Exception:
+        pass
+    try:
+        backup = _unique()
+        os.replace(path, backup)
+        _PROTECTED_CONFIG = None
+        return backup
+    except Exception:
+        pass
+    _PROTECTED_CONFIG = path
+    return None
+
+
+def pop_load_notice():
+    """取出并清空最近一次 load() 的配置损坏提示；没有则返回 None。"""
+    global _LOAD_NOTICE
+    with _LOCK:
+        notice = _LOAD_NOTICE
+        _LOAD_NOTICE = None
+        return notice
+
+
 def load():
+    global _LOAD_NOTICE
     with _LOCK:
         path = paths.config_path()
         data = {}
+        notice = None
         if os.path.isfile(path):
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-            except Exception:
+                if not isinstance(data, dict):
+                    raise ValueError("配置文件的顶层不是 JSON 对象")
+            except Exception as exc:  # noqa: BLE001
                 data = {}
+                backup = _backup_corrupt_config(path)
+                notice = {"kind": "corrupt", "path": path,
+                          "backup": backup or "", "error": str(exc),
+                          "protected": backup is None}
+                if backup:
+                    _notice_log("配置文件损坏，已备份到 %s 并恢复默认设置（原因：%s）"
+                                % (backup, exc))
+                else:
+                    _notice_log("配置文件损坏且备份失败，未覆盖原文件（原因：%s）"
+                                % (exc,))
+        _LOAD_NOTICE = notice
         # 老版本（v2.0.0 之前）的配置里没有 oobe_done；
         # 这种情况属于「升级」而不是「第一次装」，不应再弹首次引导。
         if data and "oobe_done" not in data:
@@ -189,6 +266,15 @@ def load():
         cfg = _merge_defaults(data)
         if not cfg.get("subjects"):
             cfg["subjects"] = build_default_subjects(subject_root(cfg))
+        if notice is not None and notice.get("backup"):
+            # 原件已安全备份：把恢复后的默认配置写回，重置是明确的而不是悄悄发生
+            try:
+                _atomic_write_json(path, cfg, indent=2)
+                notice["saved"] = True
+            except Exception as e:  # noqa: BLE001
+                notice["saved"] = False
+                notice["save_error"] = str(e)
+                _notice_log("配置恢复后写入默认配置失败：%s" % (e,))
         return cfg
 
 
@@ -237,8 +323,14 @@ def _atomic_write_json(path, data, indent=None):
 
 def save(cfg):
     with _LOCK:
+        path = paths.config_path()
+        if (_PROTECTED_CONFIG
+                and os.path.abspath(_PROTECTED_CONFIG) == os.path.abspath(path)
+                and os.path.exists(path)):
+            return False, ("配置文件损坏且未能备份，为避免覆盖原文件已停止写入；"
+                           "请先手动备份 %s" % path)
         try:
-            _atomic_write_json(paths.config_path(), cfg, indent=2)
+            _atomic_write_json(path, cfg, indent=2)
             return True, ""
         except Exception as e:  # noqa: BLE001
             return False, str(e)
