@@ -11,7 +11,7 @@ import threading
 
 APP_ID = "classDesktopManager"
 APP_NAME = "classDesktopManager"
-APP_VERSION = "2.0.4"
+APP_VERSION = "2.1.0"
 APP_DIR_NAME = "classDesktopManager"   # %APPDATA% 下的目录名（ASCII 更安全）
 
 LOG_MAX_BYTES = 1024 * 1024    # 单个 app.log 超过 1 MB 就轮转
