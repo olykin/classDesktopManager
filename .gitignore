@@ -30,3 +30,8 @@ classisland-plugin/cipx/
 # 打包产物（exe 走 Release，不进仓库）
 dist/
 build/
+
+# 发布签名私钥与更新替换过程的临时备份（绝不入库）
+*private_key*.json
+*private_key*.pem
+*.cdmbak

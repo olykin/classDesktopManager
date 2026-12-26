@@ -812,6 +812,29 @@ class App:
                 win.begin_close(), self.open_url(info.get("page") or update.RELEASE_PAGE))
                 if aid == "page" else None)
             return
+        # 只信任用内置公钥验证过清单签名、且 SHA-256 与清单一致的安装包
+        v_ok, v_reason = update.verify_downloaded_exe(dest, info.get("tag") or info.get("version") or "")
+        if not v_ok:
+            try:
+                if os.path.exists(dest):
+                    os.remove(dest)
+            except OSError:
+                pass
+            _log("更新校验失败，已删除下载的安装包：%s" % v_reason)
+            self._show({
+                "title": "更新未通过安全校验",
+                "body": ["%s" % config.short_name(v_reason, 60),
+                         "下载的安装包已删除，没有执行它。"],
+                "hint": "可以稍后再试，或到 Release 页面手动下载",
+                "buttons": [
+                    {"id": "page", "text": "打开下载页", "kind": "primary"},
+                    {"id": "dismiss", "text": "知道了", "kind": "ghost"},
+                ],
+                "accent": "#C53030",
+            }, duration=16, on_action=lambda aid, win: (
+                win.begin_close(), self.open_url(info.get("page") or update.RELEASE_PAGE))
+                if aid == "page" else None)
+            return
         self._ui(lambda: self._show_update_ready(dest, info))
 
     def _show_update_ready(self, dest, info):
